@@ -125,7 +125,8 @@ const SW_OPTIONAL_PRECACHE = [
  * pour laisser les visiteurs sur une coquille périmée. Le plugin travaille
  * dans `generateBundle` pour avoir accès au graphe Rollup : on distingue ainsi
  * le graphe STATIQUE de l'entrée (à précacher, sinon pas de démarrage hors
- * connexion) des chunks dynamiques (mis en cache à l'usage).
+ * connexion) des chunks dynamiques, précachés au mieux pour les vues locales
+ * et mis en cache à l’usage pour le reste.
  *
  * Le BUILD_ID est DÉTERMINISTE — hachage des sorties, pas d'horodatage : deux
  * builds au contenu identique ne doivent pas déclencher de fausse bannière
@@ -146,17 +147,27 @@ function serviceWorkerPlugin(): Plugin {
 
       // Parcours du graphe statique depuis l'entrée, CSS compris.
       const critical = new Set<string>([`/${entry.fileName}`])
-      const walk = (fileName: string) => {
+      const walk = (fileName: string, paths: Set<string>) => {
         const chunk = bundle[fileName]
         if (!chunk || chunk.type !== 'chunk') return
-        for (const css of chunk.viteMetadata?.importedCss ?? []) critical.add(`/${css}`)
+        for (const css of chunk.viteMetadata?.importedCss ?? []) paths.add(`/${css}`)
         for (const dependency of chunk.imports) {
-          if (critical.has(`/${dependency}`)) continue
-          critical.add(`/${dependency}`)
-          walk(dependency)
+          if (paths.has(`/${dependency}`)) continue
+          paths.add(`/${dependency}`)
+          walk(dependency, paths)
         }
       }
-      walk(entry.fileName)
+      walk(entry.fileName, critical)
+
+      // Disponibles hors connexion sans charger ni évaluer ces vues dans la page au démarrage.
+      const offlineViews = new Set<string>()
+      const offlineViewNames = new Set(['ConstellationView', 'TrendBriefingPanel', 'FeedCatalogModal', 'SettingsModal', 'OnboardingTour', 'offlineReading'])
+      for (const file of Object.values(bundle)) {
+        if (file.type !== 'chunk' || !offlineViewNames.has(file.name)) continue
+        offlineViews.add(`/${file.fileName}`)
+        walk(file.fileName, offlineViews)
+      }
+      for (const asset of critical) offlineViews.delete(asset)
 
       const assetManifest = Object.keys(bundle)
         .filter((fileName) => fileName.startsWith('assets/'))
@@ -183,6 +194,7 @@ function serviceWorkerPlugin(): Plugin {
           JSON.stringify([...critical].sort())
         )
         .replace(/\/\*__PRECACHE_OPTIONAL__\*\/\s*\[\]/, JSON.stringify(SW_OPTIONAL_PRECACHE))
+        .replace(/\/\*__PRECACHE_LAZY_ASSETS__\*\/\s*\[\]/, JSON.stringify([...offlineViews].sort()))
         .replace(/\/\*__ASSET_MANIFEST__\*\/\s*\[\]/, JSON.stringify(assetManifest))
 
       this.emitFile({ type: 'asset', fileName: 'sw.js', source })

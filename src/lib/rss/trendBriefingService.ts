@@ -170,7 +170,7 @@ export function selectBriefingArticles({
   now?: number
 }): BriefingArticle[] {
   const windowStart = now - Math.max(1, report.windowHours) * HOUR_MS
-  const feedFilter = feedIds && feedIds.length > 0 ? new Set(feedIds) : null
+  const feedFilter = feedIds ? new Set(feedIds) : null
   const feedTitleById = new Map(feeds.map((feed) => [feed.id, feed.title]))
   const relevance = new Map<string, number>()
 
@@ -291,7 +291,7 @@ export function computeBriefingStats({
 }): RssBriefingStats {
   const windowStart = now - Math.max(1, report.windowHours) * HOUR_MS
   const previousStart = windowStart - Math.max(1, report.windowHours) * HOUR_MS
-  const feedFilter = feedIds && feedIds.length > 0 ? new Set(feedIds) : null
+  const feedFilter = feedIds ? new Set(feedIds) : null
   const feedTitleById = new Map(feeds.map((feed) => [feed.id, feed.title]))
   const buckets = report.volumeBuckets.length || 1
   const bucketMs = (Math.max(1, report.windowHours) * HOUR_MS) / buckets

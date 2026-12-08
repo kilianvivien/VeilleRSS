@@ -122,13 +122,17 @@ const STEPS: OnboardingStep[] = [
   },
 ]
 
-export function OnboardingTour({ onFinish }: { onFinish: () => void }) {
+export function OnboardingTour({ onFinish, onAddSources }: {
+  onFinish: () => void
+  onAddSources?: (action: 'catalog' | 'url') => void
+}) {
   const isDesktop = useMediaQuery('(min-width: 640px)')
   const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const [index, setIndex] = useState(0)
 
   const step = STEPS[index]
   const isLast = index === STEPS.length - 1
+  const showWelcomeActions = index === 0 && Boolean(onAddSources)
 
   const goTo = useCallback((next: number) => {
     setIndex(Math.min(STEPS.length - 1, Math.max(0, next)))
@@ -193,6 +197,12 @@ export function OnboardingTour({ onFinish }: { onFinish: () => void }) {
         ))}
       </ul>
       {step.extra ? <div className="mt-4">{step.extra}</div> : null}
+      {showWelcomeActions ? (
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button type="button" className="min-h-11 rounded-full bg-[var(--text-primary)] px-4 text-sm font-semibold text-[var(--bg-primary)]" onClick={() => onAddSources?.('catalog')}>Choisir des sources</button>
+          <button type="button" className="min-h-11 rounded-full border border-[var(--border-strong)] px-4 text-sm" onClick={() => onAddSources?.('url')}>Coller une URL</button>
+        </div>
+      ) : null}
     </div>
   )
 
@@ -237,9 +247,12 @@ export function OnboardingTour({ onFinish }: { onFinish: () => void }) {
     <button
       type="button"
       onClick={goNext}
-      className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-[var(--text-primary)] px-5 text-sm font-semibold text-[var(--bg-primary)] transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+      className={cn(
+        'inline-flex h-11 items-center justify-center gap-2 rounded-full px-5 text-sm font-semibold transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+        showWelcomeActions ? 'text-[var(--text-secondary)]' : 'bg-[var(--text-primary)] text-[var(--bg-primary)]'
+      )}
     >
-      {isLast ? 'Commencer' : 'Suivant'}
+      {isLast ? 'Commencer' : showWelcomeActions ? 'Voir le tutoriel' : 'Suivant'}
       {isLast ? null : <ArrowRight className="h-4 w-4" aria-hidden="true" />}
     </button>
   )

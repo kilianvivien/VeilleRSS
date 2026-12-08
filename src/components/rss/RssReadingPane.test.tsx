@@ -286,10 +286,15 @@ describe('RssReadingPane text size', () => {
 describe('RssReadingPane sharing', () => {
   const COPIED_MESSAGE = 'Article copié dans le presse papier'
 
+  function shareFromMenu(name = 'Partager l’article') {
+    fireEvent.click(screen.getByRole('button', { name: 'Actions de l’article' }))
+    return screen.getByRole('menuitem', { name })
+  }
+
   it('copies the formatted article when the platform has no share card', async () => {
     renderPane()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Partager l’article' }))
+    fireEvent.click(shareFromMenu())
 
     expect(await screen.findByText(COPIED_MESSAGE)).toBeInTheDocument()
     expect(copyToClipboardMock).toHaveBeenCalledWith(
@@ -301,7 +306,7 @@ describe('RssReadingPane sharing', () => {
     const share = stubNativeShare(async () => {})
     renderPane()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Partager l’article' }))
+    fireEvent.click(shareFromMenu())
 
     await act(async () => {})
     expect(share).toHaveBeenCalledWith({
@@ -320,7 +325,7 @@ describe('RssReadingPane sharing', () => {
     })
     renderPane()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Partager l’article' }))
+    fireEvent.click(shareFromMenu())
 
     await act(async () => {})
     expect(copyToClipboardMock).not.toHaveBeenCalled()
@@ -333,7 +338,7 @@ describe('RssReadingPane sharing', () => {
     })
     renderPane()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Partager l’article' }))
+    fireEvent.click(shareFromMenu())
 
     expect(await screen.findByText(COPIED_MESSAGE)).toBeInTheDocument()
     expect(copyToClipboardMock).toHaveBeenCalledTimes(1)
@@ -343,7 +348,7 @@ describe('RssReadingPane sharing', () => {
     copyToClipboardMock.mockRejectedValue(new Error('clipboard blocked'))
     renderPane()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Partager l’article' }))
+    fireEvent.click(shareFromMenu())
 
     expect(await screen.findByText('Impossible de copier l’article.')).toBeInTheDocument()
   })
@@ -351,7 +356,7 @@ describe('RssReadingPane sharing', () => {
   it('shares the translation while it is the version on screen', async () => {
     renderPane({ item: { ...item, translation } })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Partager la traduction' }))
+    fireEvent.click(shareFromMenu('Partager la traduction'))
 
     await screen.findByText(COPIED_MESSAGE)
     const shared = copyToClipboardMock.mock.calls[0][0] as string
@@ -363,7 +368,7 @@ describe('RssReadingPane sharing', () => {
   it('shares the original again once the reader switches back to it', async () => {
     renderPane({ item: { ...item, translation }, showOriginal: true })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Partager l’article' }))
+    fireEvent.click(shareFromMenu())
 
     await screen.findByText(COPIED_MESSAGE)
     const shared = copyToClipboardMock.mock.calls[0][0] as string
@@ -375,7 +380,7 @@ describe('RssReadingPane sharing', () => {
     vi.useFakeTimers()
     try {
       renderPane()
-      fireEvent.click(screen.getByRole('button', { name: 'Partager l’article' }))
+      fireEvent.click(shareFromMenu())
 
       // Le partage passe par une promesse : laisser la file s'écouler avant
       // de juger de l'affichage.
@@ -393,22 +398,16 @@ describe('RssReadingPane sharing', () => {
     }
   })
 
-  /**
-   * Le mot avait été sacrifié une première fois pour tenir dans les 320 px, et
-   * l'icône seule ne se laissait pas deviner. Ces deux garde-fous figent ce que
-   * la reprise a établi : un libellé visible, et une place à part.
-   */
-  it('stays in the reader toolbar with an explicit name at every width', () => {
-    renderPane()
+  it('keeps sharing directly available in the desktop reader toolbar', () => {
+    renderPane({ onBack: undefined })
 
     const share = screen.getByRole('button', { name: 'Partager l’article' })
     expect(share.closest('header')).not.toBeNull()
-    expect(share).not.toHaveClass('hidden')
   })
 
   it('disables sharing when neither the article nor its source has a link', () => {
     renderPane({ item: { ...item, link: '' }, feed: { ...feed, siteUrl: undefined } })
 
-    expect(screen.getByRole('button', { name: 'Partager l’article' })).toBeDisabled()
+    expect(shareFromMenu()).toBeDisabled()
   })
 })

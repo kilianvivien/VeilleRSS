@@ -87,6 +87,7 @@ L'intelligence artificielle est facultative. Sans clé API, la lecture, la reche
 - vues **Tous**, **Non lus** et **Sauvegardés** en un clic, au-dessus de la liste ;
 - pastilles **En ce moment** pour filtrer la liste sur un sujet qui monte, et étiquette de sujet sur chaque article ;
 - recherche instantanée dans les titres, extraits, auteurs et noms de sources, avec surlignage ;
+- recherches enregistrées depuis **Options des articles**, avec le texte, la vue et les filtres actifs ; groupes de sources personnalisés et catégories accessibles depuis **Sources** ;
 - menu **Options des articles** (`…`) pour trier par date ou par source, régler la densité et sélectionner les résultats ;
 - marquage lu/non lu, sauvegarde et sélection multiple, avec une barre flottante qui n'apparaît qu'avec une sélection ; sur mobile, les cases apparaissent après la sélection depuis le menu ;
 - lecteur éditorial (typographie serif, taille réglable) qui replace l'article dans la constellation et indique les autres sources qui couvrent le sujet ;
@@ -163,6 +164,7 @@ Dans Safari, ouvrez la PWA Vercel, choisissez **Apple Foundation Models**, rempl
 - interface responsive adaptée aux écrans tactiles ;
 - thème clair ou sombre et cinq couleurs d'accent (violet, cyan, ambre, rose, bleu) ;
 - démarrage et consultation hors connexion des articles déjà chargés ;
+- packs hors connexion depuis **Sauvegardés → Packs** ou la sélection d’articles. Chaque pack contient jusqu’à 100 articles. Le texte et les paragraphes sont repris du flux quand ils sont disponibles, sinon l’extrait est conservé. Le téléchargement des images est facultatif et dépend des permissions du serveur d’images. Supprimez les packs depuis le même écran pour libérer du stockage ;
 - détection des nouvelles versions avec proposition de mise à jour ;
 - raccourcis PWA et partage d'une URL vers l'application sur les plateformes compatibles ;
 - tutoriel de prise en main au premier lancement.
@@ -322,7 +324,7 @@ Les flux qui bloquent CORS continuent donc à utiliser le proxy ; leur récupér
 
 ### PWA et cache
 
-Le service worker est généré au moment du build avec un identifiant déterministe basé sur les fichiers produits. Il précache le cœur de l'application, met les vues secondaires en cache à l'usage et conserve les articles déjà enregistrés dans IndexedDB. Les en-têtes Vercel existants restent la configuration de référence ; Docker reproduit les règles de cache nécessaires aux ressources et au service worker.
+Le service worker est généré au moment du build avec un identifiant déterministe basé sur les fichiers produits. Il précache le cœur de l’application et prépare les vues secondaires hors connexion sans les exécuter au démarrage. Les articles et packs téléchargés restent dans IndexedDB. Les en-têtes Vercel existants restent la configuration de référence ; Docker reproduit les règles de cache nécessaires aux ressources et au service worker.
 
 ## Vie privée et sécurité
 

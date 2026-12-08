@@ -10,11 +10,13 @@ import {
   EyeOff,
   Languages,
   Loader2,
+  MoreHorizontal,
   Newspaper,
   Send,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Alert, Button } from '@/components/ui'
+import { MenuButton } from '@/components/ui/MenuButton'
 import { usePointerSwipe, type SwipeState } from '@/lib/hooks/usePointerSwipe'
 import { useMediaQuery } from '@/lib/hooks/useMediaQuery'
 import { shareOrCopy } from '@/lib/platform/shareService'
@@ -345,7 +347,10 @@ export function RssReadingPane({
         }}
       >
         {/* Barre d'outils : la source à gauche, les actions à droite. */}
-        <header className="flex flex-shrink-0 flex-wrap items-center gap-1 border-b border-[var(--border)] px-2 py-2 sm:flex-nowrap sm:px-4">
+        <header className={cn(
+          'flex shrink-0 items-center gap-1 border-b border-[var(--border)] px-2 py-1 sm:px-4',
+          onBack && 'pt-[calc(env(safe-area-inset-top)+0.25rem)]'
+        )}>
           {onBack ? (
             <button
               type="button"
@@ -356,7 +361,7 @@ export function RssReadingPane({
               <ArrowLeft className="h-4 w-4" aria-hidden="true" />
             </button>
           ) : null}
-          <span className="hidden min-w-0 flex-1 items-center gap-2.5 sm:flex">
+          {!onBack ? <span className="flex min-w-0 flex-1 items-center gap-2.5">
             <span
               aria-hidden="true"
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] text-xs font-bold text-[#0b0d12]"
@@ -373,8 +378,7 @@ export function RssReadingPane({
                 {formatRelativeDate(item.publishedAt ?? item.fetchedAt)}
               </time>
             </span>
-          </span>
-          {onBack ? <span className="flex-1 sm:hidden" /> : null}
+          </span> : <span className="flex-1" />}
 
           {onBack ? (
             <span className="flex shrink-0 items-center">
@@ -406,14 +410,14 @@ export function RssReadingPane({
             </span>
           ) : null}
 
-          <span className="flex shrink-0 items-center gap-0.5 max-[389px]:basis-full max-[389px]:justify-end">
-            <ToolbarButton onClick={onTranslate} disabled={isTranslating} label={translateLabel} active={showTranslated}>
+          <span className="flex shrink-0 items-center gap-0.5">
+            {!onBack ? <ToolbarButton onClick={onTranslate} disabled={isTranslating} label={translateLabel} active={showTranslated}>
               {isTranslating ? (
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
               ) : (
                 <Languages className="h-4 w-4" aria-hidden="true" />
               )}
-            </ToolbarButton>
+            </ToolbarButton> : null}
             <ToolbarButton onClick={onToggleSaved} label={savedActionLabel} active={Boolean(item.savedAt)} activeColor="var(--trend-hot)">
               {item.savedAt ? (
                 <BookmarkCheck className="h-4 w-4" aria-hidden="true" />
@@ -421,6 +425,20 @@ export function RssReadingPane({
                 <Bookmark className="h-4 w-4" aria-hidden="true" />
               )}
             </ToolbarButton>
+            {onBack ? (
+              <MenuButton
+                label="Actions de l’article"
+                className="grid h-11 w-11 place-items-center rounded-full text-[var(--text-muted)] hover:bg-[var(--hover)]"
+                entries={[
+                  { label: translateLabel, onSelect: onTranslate, disabled: isTranslating, icon: <Languages className="h-4 w-4" aria-hidden="true" /> },
+                  { label: readActionLabel, onSelect: onToggleRead, icon: <Eye className="h-4 w-4" aria-hidden="true" /> },
+                  { label: shareLabel, onSelect: () => void handleShare(), disabled: !shareLink, icon: <Send className="h-4 w-4" aria-hidden="true" /> },
+                  { label: 'Lire l’article complet', onSelect: onOpenOriginal, disabled: !item.link, icon: <ExternalLink className="h-4 w-4" aria-hidden="true" /> },
+                ]}
+              >
+                {shareSucceeded ? <Check className="h-4 w-4" aria-hidden="true" /> : <MoreHorizontal className="h-4 w-4" aria-hidden="true" />}
+              </MenuButton>
+            ) : <>
             <ToolbarButton onClick={onToggleRead} label={readActionLabel}>
               {item.readAt ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
             </ToolbarButton>
@@ -436,6 +454,7 @@ export function RssReadingPane({
               <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
               Ouvrir l’original
             </button>
+            </>}
           </span>
         </header>
 
@@ -461,8 +480,10 @@ export function RssReadingPane({
             </h2>
 
             <p className="-mt-2 flex flex-wrap items-center gap-x-1.5 text-xs text-[var(--text-muted)]">
-              <span className="font-medium text-[var(--link)] sm:hidden">{feed?.title ?? 'Flux inconnu'}</span>
-              <span className="sm:hidden" aria-hidden="true">·</span>
+              {onBack ? <>
+                <span className="font-medium text-[var(--link)]">{feed?.title ?? 'Flux inconnu'}</span>
+                <span aria-hidden="true">·</span>
+              </> : null}
               {item.author ? (
                 <>
                   <span>{item.author}</span>
@@ -485,7 +506,17 @@ export function RssReadingPane({
 
             {translationError ? <Alert type="error">{translationError}</Alert> : null}
 
-            {summary ? (
+            {item.offlineArticle && !showTranslated && (item.offlineArticle.paragraphs.length > 0 || item.offlineArticle.image) ? (
+              <div className="flex flex-col gap-4">
+                <p className="text-xs text-[var(--text-muted)]">
+                  {item.offlineArticle.fullText ? 'Texte du flux disponible hors connexion' : 'Extrait disponible hors connexion'}
+                </p>
+                {item.offlineArticle.image ? <img src={item.offlineArticle.image.dataUrl} alt={item.offlineArticle.image.alt} className="max-h-80 self-start rounded-xl object-contain" decoding="async" /> : null}
+                <div data-testid="reading-pane-summary" className={cn('space-y-4 font-serif text-[var(--text-secondary)]', textStyle.body)}>
+                  {item.offlineArticle.paragraphs.map((paragraph, index) => <p key={index}>{paragraph}</p>)}
+                </div>
+              </div>
+            ) : summary ? (
               <p
                 data-testid="reading-pane-summary"
                 className={cn('font-serif whitespace-pre-line text-[var(--text-secondary)]', textStyle.body)}
@@ -497,6 +528,15 @@ export function RssReadingPane({
                 Ce flux ne fournit pas de résumé pour cet article.
               </p>
             )}
+
+            <div className="flex flex-col items-start gap-2">
+              <p className="text-xs text-[var(--text-muted)]">
+                {item.offlineArticle?.fullText ? 'Source originale' : 'Extrait du flux'}
+              </p>
+              <Button variant="secondary" onClick={onOpenOriginal} disabled={!item.link}>
+                <ExternalLink className="h-4 w-4" aria-hidden="true" /> Lire l’article complet
+              </Button>
+            </div>
 
             {item.categories.length > 0 ? (
               <div className="flex flex-wrap gap-1.5">
@@ -573,15 +613,6 @@ export function RssReadingPane({
               </section>
             ) : null}
 
-            <div className="flex flex-col items-start gap-3 border-t border-[var(--border)] pt-5">
-              <p className="text-xs text-[var(--text-muted)]">
-                Résumé fourni par le flux. Le texte intégral est sur le site de l’éditeur.
-              </p>
-              <Button variant="primary" onClick={onOpenOriginal} disabled={!item.link}>
-                <ExternalLink className="h-4 w-4" aria-hidden="true" />
-                Lire l’article complet
-              </Button>
-            </div>
           </div>
         </div>
       </div>

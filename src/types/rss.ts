@@ -43,6 +43,36 @@ export interface RssItem {
   importedAt: number | null
   fetchedAt: number
   translation?: RssItemTranslation | null
+  offlineArticle?: RssOfflineArticle
+}
+
+export interface RssOfflineArticle {
+  paragraphs: string[]
+  fullText: boolean
+  image?: { dataUrl: string; alt: string }
+}
+
+export interface RssReadingPack {
+  id: string
+  name: string
+  itemIds: string[]
+}
+
+export const MAX_PACK_ARTICLES = 100
+
+export interface RssSourceGroup {
+  id: string
+  name: string
+  feedIds: string[]
+}
+
+export interface RssSavedSearch {
+  id: string
+  name: string
+  query: string
+  view: 'all' | 'unread' | 'saved'
+  source: { kind: 'feed' | 'group' | 'category'; value: string } | null
+  term: { key: string; label: string; kind?: 'term' | 'keyword' } | null
 }
 
 /**
@@ -118,6 +148,9 @@ export interface RssSettings {
   translationTargetLanguage: string
   /** Conservé pour la compatibilité ascendante ; la source de vérité est `watchedKeywords`. */
   savedKeywordSearches: string[]
+  savedSearches: RssSavedSearch[]
+  sourceGroups: RssSourceGroup[]
+  readingPacks: RssReadingPack[]
   watchedKeywords: RssWatchedKeyword[]
   /** Densité de la liste d’articles. */
   density: RssDensity

@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Check, CircleCheck, Link2, Loader2, Plus, Search, Stethoscope, X } from 'lucide-react'
+import { AlertTriangle, Check, CircleCheck, Link2, Loader2, Plus, Search, SlidersHorizontal, Stethoscope, X } from 'lucide-react'
 import { Button, Modal } from '@/components/ui'
 import { cn } from '@/lib/utils/cn'
 import {
@@ -19,7 +19,7 @@ interface FeedCatalogModalProps {
   onOpenChange: (open: boolean) => void
   /** URL des flux déjà abonnés, pour griser ce qui est déjà présent. */
   subscribedUrls: Set<string>
-  onAddFeeds: (feeds: CatalogFeed[], category: string) => void
+  onAddFeeds: (feeds: CatalogFeed[], category: string) => Promise<{ added: number; failed: number }>
   /** Ouvre la saisie d'une adresse de flux hors catalogue. */
   onAddUrl?: () => void
 }
@@ -53,6 +53,9 @@ const LANGUAGES = Array.from(LANGUAGE_COUNTS.keys()).sort(
  */
 export function FeedCatalogModal({ open, onOpenChange, subscribedUrls, onAddFeeds, onAddUrl }: FeedCatalogModalProps) {
   const [query, setQuery] = useState('')
+  const [filtersOpen, setFiltersOpen] = useState(false)
+  const [status, setStatus] = useState('')
+  const [adding, setAdding] = useState(false)
   const [region, setRegion] = useState<string>(ALL)
   const [language, setLanguage] = useState<CatalogLanguage | typeof ALL>(ALL)
   const [basket, setBasket] = useState<Map<string, CatalogFeed>>(() => new Map())
@@ -85,8 +88,24 @@ export function FeedCatalogModal({ open, onOpenChange, subscribedUrls, onAddFeed
       const feedRegion = REGION_BY_FEED_ID.get(feed.id) ?? 'Autres'
       byRegion.set(feedRegion, [...(byRegion.get(feedRegion) ?? []), feed])
     }
-    for (const [feedRegion, feeds] of byRegion) onAddFeeds(feeds, feedRegion)
+    void submitSources([...byRegion])
     setBasket(new Map())
+  }
+
+  async function submitSources(groups: Array<[string, CatalogFeed[]]>) {
+    if (adding) return
+    setAdding(true)
+    setStatus('Ajout des sources et chargement des articles…')
+    try {
+      const results = await Promise.all(groups.map(([category, feeds]) => onAddFeeds(feeds, category)))
+      const added = results.reduce((sum, result) => sum + result.added, 0)
+      const failed = results.reduce((sum, result) => sum + result.failed, 0)
+      setStatus(added
+        ? `${added} source(s) ajoutée(s). ${failed ? `${failed} flux en échec. Consultez Sources pour les réessayer.` : 'Chargement terminé.'}`
+        : 'Ces sources sont déjà suivies.')
+    } finally {
+      setAdding(false)
+    }
   }
 
   return (
@@ -101,7 +120,7 @@ export function FeedCatalogModal({ open, onOpenChange, subscribedUrls, onAddFeed
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:gap-6">
         {/* ── Filtres ── */}
-        <aside className="flex min-w-0 shrink-0 flex-col gap-2 sm:w-[220px] sm:gap-4 sm:overflow-y-auto sm:pb-6">
+        <aside className="hidden min-w-0 shrink-0 flex-col gap-4 overflow-y-auto pb-6 sm:flex sm:w-[220px]">
           <div className="hidden flex-col gap-1.5 sm:flex">
             <div className="h-1.5 overflow-hidden rounded-full bg-[var(--hover)]">
               <div
@@ -166,7 +185,7 @@ export function FeedCatalogModal({ open, onOpenChange, subscribedUrls, onAddFeed
               ref={searchInputRef}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Rechercher un média, un pays…"
+              placeholder="Rechercher"
               aria-label="Rechercher dans le catalogue"
               className="min-w-0 flex-1 bg-transparent text-sm text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
             />
@@ -198,6 +217,29 @@ export function FeedCatalogModal({ open, onOpenChange, subscribedUrls, onAddFeed
             </button>
           ) : null}
           </div>
+          <div className="sm:hidden">
+            <Button size="sm" variant="secondary" aria-expanded={filtersOpen} aria-controls="catalog-filters" onClick={() => setFiltersOpen(!filtersOpen)}>
+              <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+              Filtres{region !== ALL || language !== ALL ? ` (${Number(region !== ALL) + Number(language !== ALL)})` : ''}
+            </Button>
+            <div id="catalog-filters" hidden={!filtersOpen} className="mt-2 space-y-2 text-sm">
+              <label className="flex min-h-11 items-center gap-2">
+                Région
+                <select aria-label="Région" value={region} onChange={(event) => setRegion(event.target.value)} className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] p-2">
+                  <option value={ALL}>Toutes</option>
+                  {CATALOG_REGIONS.map((candidate) => <option key={candidate}>{candidate}</option>)}
+                </select>
+              </label>
+              <label className="flex min-h-11 items-center gap-2">
+                Langue
+                <select aria-label="Langue" value={language} onChange={(event) => setLanguage(event.target.value as CatalogLanguage | typeof ALL)} className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] p-2">
+                  <option value={ALL}>Toutes</option>
+                  {LANGUAGES.map((candidate) => <option key={candidate} value={candidate}>{CATALOG_LANGUAGE_LABELS[candidate]}</option>)}
+                </select>
+              </label>
+            </div>
+          </div>
+          {status ? <p role="status" className="text-xs text-[var(--text-secondary)]">{status}</p> : null}
 
           {packs.length === 0 ? (
             <p className="grid min-h-0 flex-1 content-center py-6 text-center text-sm leading-6 text-[var(--text-muted)]">
@@ -213,7 +255,8 @@ export function FeedCatalogModal({ open, onOpenChange, subscribedUrls, onAddFeed
                   subscribedUrls={subscribedUrls}
                   basket={basket}
                   onToggleBasket={toggleInBasket}
-                  onAddFeeds={onAddFeeds}
+                  onAddFeeds={(feeds, category) => void submitSources([[category, feeds]])}
+                  adding={adding}
                 />
               ))}
             </div>
@@ -227,7 +270,7 @@ export function FeedCatalogModal({ open, onOpenChange, subscribedUrls, onAddFeed
               <Button size="sm" variant="ghost" onClick={() => setBasket(new Map())}>
                 Vider
               </Button>
-              <Button size="sm" variant="primary" onClick={addBasket}>
+              <Button size="sm" variant="primary" onClick={addBasket} disabled={adding}>
                 <Plus className="h-4 w-4" aria-hidden="true" />
                 Ajouter la sélection
               </Button>
@@ -282,12 +325,14 @@ function PackSection({
   basket,
   onToggleBasket,
   onAddFeeds,
+  adding,
 }: {
   pack: CatalogPack
   subscribedUrls: Set<string>
   basket: Map<string, CatalogFeed>
   onToggleBasket: (feed: CatalogFeed) => void
   onAddFeeds: (feeds: CatalogFeed[], category: string) => void
+  adding: boolean
 }) {
   const missing = pack.feeds.filter((feed) => !subscribedUrls.has(feed.url))
   const followed = pack.feeds.length - missing.length
@@ -346,7 +391,7 @@ function PackSection({
             size="sm"
             variant={missing.length > 0 ? 'primary' : 'ghost'}
             className="min-h-10 sm:min-h-0"
-            disabled={missing.length === 0}
+            disabled={adding || missing.length === 0}
             onClick={() => onAddFeeds(missing, pack.region)}
           >
             {missing.length === 0 ? (
@@ -402,6 +447,7 @@ function PackSection({
                   <button
                     type="button"
                     onClick={() => onAddFeeds([feed], pack.region)}
+                    disabled={adding}
                     aria-label={`Ajouter ${feed.title}`}
                     title={`Ajouter ${feed.title}`}
                     className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[var(--border)] text-[var(--text-primary)] transition-colors sm:h-8 sm:w-8 pointer-fine:hover:bg-[var(--hover-strong)]"

@@ -29,6 +29,7 @@ const BUILD_ID = '__BUILD_ID__'
 const PRECACHE_CRITICAL_ASSETS = /*__PRECACHE_CRITICAL_ASSETS__*/ []
 /** Ressources publiques non hachées : précache best-effort. */
 const PRECACHE_OPTIONAL = /*__PRECACHE_OPTIONAL__*/ []
+const PRECACHE_LAZY_ASSETS = /*__PRECACHE_LAZY_ASSETS__*/ []
 /** Tous les assets hachés du build, utilisé pour élaguer le cache persistant. */
 const ASSET_MANIFEST = /*__ASSET_MANIFEST__*/ []
 // ---------------------------------------------------------------------------
@@ -75,7 +76,12 @@ self.addEventListener('install', (event) => {
       ])
 
       // Ensemble optionnel : une icône manquante ne doit jamais bloquer.
-      await Promise.allSettled(PRECACHE_OPTIONAL.map((url) => statics.add(url)))
+      await Promise.allSettled([
+        ...PRECACHE_OPTIONAL.map((url) => statics.add(url)),
+        ...PRECACHE_LAZY_ASSETS.map(async (url) => {
+          if (!(await assets.match(url))) await assets.add(url)
+        }),
+      ])
     })()
   )
 })
@@ -165,7 +171,10 @@ async function networkFirstNavigation(event) {
 
 async function cacheFirst(event, cacheName) {
   const cache = await caches.open(cacheName)
-  const cached = await cache.match(event.request)
+  // Le même asset haché peut être précaché sans en-tête Origin, puis chargé
+  // comme module CORS. Pour ces fichiers du même domaine, le contenu est
+  // déterminé par l'URL même si le serveur émet Vary: Origin.
+  const cached = await cache.match(event.request, { ignoreVary: cacheName === ASSET_CACHE })
   if (cached) return cached
 
   const response = await fetch(event.request)

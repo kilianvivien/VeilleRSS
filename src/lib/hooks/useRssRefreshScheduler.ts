@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useRssStore } from '@/stores/rssStore'
 import { isOnline } from './useOnlineStatus'
+import { scheduledRefreshDelay } from '@/lib/rss/refreshQueue'
 
 const SCHEDULER_TICK_MS = 60_000
 /**
@@ -35,7 +36,7 @@ export function useRssRefreshScheduler() {
       const dueFeeds = state.feeds.filter((feed) => {
         if (!feed.enabled || !feed.refreshIntervalMinutes) return false
         const lastRefresh = feed.lastFetchedAt ?? feed.createdAt
-        return now - lastRefresh >= feed.refreshIntervalMinutes * 60_000
+        return now - lastRefresh >= scheduledRefreshDelay(feed.refreshIntervalMinutes, feed.consecutiveFailures)
       })
 
       if (dueFeeds.length === 0) {
@@ -45,7 +46,9 @@ export function useRssRefreshScheduler() {
 
       // Instantané AVANT fusion : la différence isole exactement les articles
       // que cette passe a fait apparaître.
-      const knownIds = new Set(state.items.map((item) => item.id))
+      const knownIds = state.settings.keywordNotificationsEnabled
+        ? new Set(state.items.map((item) => item.id))
+        : null
       const wasHiddenLongEnough =
         hiddenSinceRef.current !== null &&
         Date.now() - hiddenSinceRef.current > BACKGROUND_NOTIFY_AFTER_MS
@@ -54,12 +57,10 @@ export function useRssRefreshScheduler() {
       try {
         await Promise.allSettled(dueFeeds.map((feed) => state.refreshFeed(feed.id)))
 
-        const freshItems = useRssStore
-          .getState()
-          .items.filter((item) => !knownIds.has(item.id))
-
         // On ne notifie que si l'utilisateur ne regarde pas déjà la liste.
-        if (freshItems.length > 0 && (document.hidden || wasHiddenLongEnough)) {
+        if (knownIds && (document.hidden || wasHiddenLongEnough)) {
+          const freshItems = useRssStore.getState().items.filter((item) => !knownIds.has(item.id))
+          if (!freshItems.length) return
           const { notifyWatchedKeywordMatches } = await import('@/lib/pwa/keywordNotifications')
           await notifyWatchedKeywordMatches(freshItems)
         }

@@ -5,6 +5,8 @@ import type {
   RssFeed,
   RssItem,
   RssItemTranslation,
+  RssOfflineArticle,
+  RssReadingPack,
   RssSettings,
   RssTrendAiSelection,
   RssTrendBriefing,
@@ -24,9 +26,12 @@ import { isOnline } from '@/lib/hooks/useOnlineStatus'
 import type { OpmlFeedEntry } from '@/lib/rss/opml'
 import type { CatalogFeed } from '@/lib/rss/feedCatalog'
 import { foldForMatching } from '@/lib/rss/textAnalysis'
+import { createFeedRefreshQueue } from '@/lib/rss/refreshQueue'
 
-/** Nombre de flux rafraîchis simultanément, pour ne pas saturer le réseau. */
-const REFRESH_CONCURRENCY = 4
+const enqueueRefresh = createFeedRefreshQueue()
+const activeRefreshes = new Map<string, symbol>()
+let libraryRevision = 0
+const MAX_OFFLINE_BYTES = 32 * 1024 * 1024
 
 export interface RssFeedStats {
   total: number
@@ -39,6 +44,7 @@ interface RssState {
   items: RssItem[]
   selectedItemIds: string[]
   isRefreshing: boolean
+  refreshProgress?: { done: number; total: number; failed: number }
   /** Flux en cours de rafraîchissement, pour l’indicateur par source. */
   refreshingFeedIds: string[]
   settings: RssSettings
@@ -67,6 +73,8 @@ interface RssState {
   markSelectedImported: () => void
   getSelectedItemsAsMagicReviewText: () => string
   setItemTranslation: (id: string, translation: RssItemTranslation | null) => void
+  addReadingPack: (pack: RssReadingPack, articles: Map<string, RssOfflineArticle>) => Promise<number>
+  removeReadingPack: (id: string) => void
   watchKeyword: (term: string) => void
   unwatchKeyword: (term: string) => void
   setAiTrendSelection: (selection: RssTrendAiSelection) => void
@@ -76,6 +84,11 @@ interface RssState {
   /** Remplace flux, articles et réglages — restauration d’une sauvegarde. */
   replaceData: (data: { feeds: RssFeed[]; items: RssItem[]; settings: RssSettings }) => void
 }
+
+type PersistedRssState = Pick<RssState, 'feeds' | 'items' | 'selectedItemIds' | 'isRefreshing' |
+  'refreshingFeedIds' | 'settings' | 'aiTrendSelection' | 'trendBriefing'>
+const rssStorageKey = `${STORAGE_KEY}-rss`
+const rssStorage = createRecordStorage<PersistedRssState>(rssStorageKey)
 
 function createItems(feedId: string, xml: string, feedUrl: string): { feedUpdates: Partial<RssFeed>; items: RssItem[] } {
   const parsed = parseRssFeed(xml, feedUrl)
@@ -126,6 +139,9 @@ export const defaultRssSettings: RssSettings = {
   refreshImportedFeeds: true,
   translationTargetLanguage: 'fr',
   savedKeywordSearches: [],
+  savedSearches: [],
+  sourceGroups: [],
+  readingPacks: [],
   watchedKeywords: [],
   density: 'comfortable',
   readerTextSize: DEFAULT_READER_TEXT_SIZE,
@@ -159,14 +175,6 @@ function createPendingFeed(
     consecutiveFailures: 0,
     createdAt: now,
     updatedAt: now,
-  }
-}
-
-/** Exécute les rafraîchissements par vagues, pour éviter des dizaines de requêtes simultanées. */
-async function runInBatches(feedIds: string[], refresh: (id: string) => Promise<void>): Promise<void> {
-  for (let index = 0; index < feedIds.length; index += REFRESH_CONCURRENCY) {
-    const batch = feedIds.slice(index, index + REFRESH_CONCURRENCY)
-    await Promise.allSettled(batch.map((id) => refresh(id)))
   }
 }
 
@@ -299,7 +307,17 @@ export const useRssStore = create<RssState>()(
       deleteFeed: (id) => {
         set((state) => ({
           feeds: state.feeds.filter((feed) => feed.id !== id),
-          items: state.items.filter((item) => item.feedId !== id || item.savedAt || item.importedAt),
+          items: state.items.filter((item) => item.feedId !== id || item.savedAt || item.importedAt || item.offlineArticle),
+          settings: {
+            ...state.settings,
+            sourceGroups: (state.settings.sourceGroups ?? []).map((group) => ({
+              ...group,
+              feedIds: group.feedIds.filter((feedId) => feedId !== id),
+            })),
+            savedSearches: (state.settings.savedSearches ?? []).filter((search) =>
+              search.source?.kind !== 'feed' || search.source.value !== id
+            ),
+          },
           selectedItemIds: state.selectedItemIds.filter((itemId) => {
             const item = state.items.find((candidate) => candidate.id === itemId)
             return item && item.feedId !== id
@@ -310,65 +328,95 @@ export const useRssStore = create<RssState>()(
       refreshFeed: async (id) => {
         const feed = get().feeds.find((candidate) => candidate.id === id)
         if (!feed) return
+        const revision = libraryRevision
+        const isCurrent = (state: RssState) => revision === libraryRevision &&
+          state.feeds.some((candidate) => candidate.id === id && candidate.url === feed.url)
 
-        const fetchedAt = Date.now()
-        set((state) => ({
-          feeds: state.feeds.map((candidate) =>
-            candidate.id === id
-              ? { ...candidate, lastFetchedAt: fetchedAt, lastError: null }
-              : candidate
-          ),
-          refreshingFeedIds: state.refreshingFeedIds.includes(id)
-            ? state.refreshingFeedIds
-            : [...state.refreshingFeedIds, id],
-        }))
-
-        try {
-          const xml = await fetchRssFeedXml(feed.url)
-          const result = createItems(id, xml, feed.url)
-          set((state) => ({
-            feeds: state.feeds.map((candidate) =>
-              candidate.id === id ? { ...candidate, ...result.feedUpdates } : candidate
-            ),
-            items: sortItems(mergeRssItems(state.items, result.items, state.settings.itemsPerFeedLimit)),
-            refreshingFeedIds: state.refreshingFeedIds.filter((feedId) => feedId !== id),
-          }))
-        } catch (error) {
-          const message = error instanceof Error ? error.message : 'Impossible de rafraichir ce flux.'
-          // Hors connexion, TOUS les flux échouent : incrémenter le compteur
-          // ferait passer des sources parfaitement saines pour cassées dans le
-          // rail, et l'état survivrait au retour du réseau.
-          const isNetworkOutage = !isOnline()
+        return enqueueRefresh(JSON.stringify([revision, id, feed.url]), new URL(feed.url).hostname, async () => {
+          if (!isCurrent(get())) return
+          const token = Symbol()
+          activeRefreshes.set(id, token)
+          const fetchedAt = Date.now()
           set((state) => ({
             feeds: state.feeds.map((candidate) =>
               candidate.id === id
-                ? {
-                    ...candidate,
-                    lastFetchedAt: fetchedAt,
-                    lastError: message,
-                    consecutiveFailures: isNetworkOutage
-                      ? (candidate.consecutiveFailures ?? 0)
-                      : (candidate.consecutiveFailures ?? 0) + 1,
-                    updatedAt: Date.now(),
-                  }
+                ? { ...candidate, lastFetchedAt: fetchedAt, lastError: null }
                 : candidate
             ),
-            refreshingFeedIds: state.refreshingFeedIds.filter((feedId) => feedId !== id),
+            refreshingFeedIds: state.refreshingFeedIds.includes(id)
+              ? state.refreshingFeedIds
+              : [...state.refreshingFeedIds, id],
           }))
-          throw error
-        }
+
+          try {
+            const xml = await fetchRssFeedXml(feed.url)
+            const result = createItems(id, xml, feed.url)
+            set((state) => {
+              if (!isCurrent(state)) return state
+              const previous = state.items.filter((item) => item.feedId === id)
+              const merged = sortItems(mergeRssItems(previous, result.items, state.settings.itemsPerFeedLimit))
+              const changed = merged.length !== previous.length || merged.some((item, index) => item !== previous[index])
+              return {
+                feeds: state.feeds.map((candidate) =>
+                  candidate.id === id ? { ...candidate, ...result.feedUpdates } : candidate
+                ),
+                items: changed
+                  ? sortItems([...state.items.filter((item) => item.feedId !== id), ...merged])
+                  : state.items,
+              }
+            })
+          } catch (error) {
+            const message = error instanceof Error ? error.message : 'Impossible de rafraichir ce flux.'
+            // Hors connexion, TOUS les flux échouent : incrémenter le compteur
+            // ferait passer des sources parfaitement saines pour cassées dans le
+            // rail, et l'état survivrait au retour du réseau.
+            const isNetworkOutage = !isOnline()
+            set((state) => !isCurrent(state) ? state : ({
+              feeds: state.feeds.map((candidate) =>
+                candidate.id === id
+                  ? {
+                      ...candidate,
+                      lastFetchedAt: fetchedAt,
+                      lastError: message,
+                      consecutiveFailures: isNetworkOutage
+                        ? (candidate.consecutiveFailures ?? 0)
+                        : (candidate.consecutiveFailures ?? 0) + 1,
+                      updatedAt: Date.now(),
+                    }
+                  : candidate
+              ),
+            }))
+            throw error
+          } finally {
+            if (activeRefreshes.get(id) === token) {
+              activeRefreshes.delete(id)
+              if (revision === libraryRevision) set((state) => ({
+                refreshingFeedIds: state.refreshingFeedIds.filter((feedId) => feedId !== id),
+              }))
+            }
+          }
+        })
       },
 
       refreshAllFeeds: async () => {
-        set({ isRefreshing: true })
+        if (get().isRefreshing) return
+        const revision = libraryRevision
+        const enabledFeeds = get().feeds.filter((feed) => feed.enabled)
+        const progress = { done: 0, total: enabledFeeds.length, failed: 0 }
+        set({ isRefreshing: true, refreshProgress: progress })
         try {
-          const enabledFeeds = get().feeds.filter((feed) => feed.enabled)
-          await runInBatches(
-            enabledFeeds.map((feed) => feed.id),
-            (feedId) => get().refreshFeed(feedId)
-          )
+          await Promise.all(enabledFeeds.map(async ({ id }) => {
+            try {
+              await get().refreshFeed(id)
+            } catch {
+              progress.failed++
+            } finally {
+              progress.done++
+              if (revision === libraryRevision) set({ refreshProgress: { ...progress } })
+            }
+          }))
         } finally {
-          set({ isRefreshing: false, refreshingFeedIds: [] })
+          if (revision === libraryRevision) set({ isRefreshing: false })
         }
       },
 
@@ -430,6 +478,49 @@ export const useRssStore = create<RssState>()(
         }))
       },
 
+      addReadingPack: async (pack, articles) => {
+        const state = get()
+        const matching = state.items.filter((item) => articles.has(item.id))
+        if (!matching.length) throw new Error('Ces articles ne sont plus disponibles.')
+        const items = state.items.map((item) => {
+          const offlineArticle = articles.get(item.id)
+          return offlineArticle ? { ...item, offlineArticle } : item
+        })
+        const bytes = items.reduce((total, { offlineArticle }) => total + (offlineArticle ?
+          2 * (offlineArticle.paragraphs.join('').length + (offlineArticle.image?.dataUrl.length ?? 0)) : 0), 0)
+        if (bytes > MAX_OFFLINE_BYTES) {
+          throw new Error('Les packs dépassent la limite de 32 Mo. Supprimez un pack ou désactivez les images.')
+        }
+        set({
+          items,
+          settings: {
+            ...state.settings,
+            readingPacks: [{ ...pack, itemIds: matching.map(({ id }) => id) }, ...(state.settings.readingPacks ?? [])],
+          },
+        })
+        try {
+          await rssStorage.confirmWrite()
+        } catch (error) {
+          get().removeReadingPack(pack.id)
+          throw error
+        }
+        return matching.length
+      },
+
+      removeReadingPack: (id) => set((state) => {
+        const readingPacks = (state.settings.readingPacks ?? []).filter((pack) => pack.id !== id)
+        const kept = new Set(readingPacks.flatMap((pack) => pack.itemIds))
+        return {
+          settings: { ...state.settings, readingPacks },
+          items: sortItems(mergeRssItems(state.items.flatMap((item) => {
+            if (!item.offlineArticle || kept.has(item.id)) return [item]
+            const { offlineArticle, ...rest } = item
+            void offlineArticle
+            return [rest]
+          }), [], state.settings.itemsPerFeedLimit)),
+        }
+      }),
+
       watchKeyword: (term) => {
         const trimmed = term.trim()
         if (!trimmed) return
@@ -476,11 +567,15 @@ export const useRssStore = create<RssState>()(
       clearTrendBriefing: () => set({ trendBriefing: null }),
 
       replaceData: ({ feeds, items, settings }) => {
+        libraryRevision++
         set({
           feeds,
           items: sortItems(items),
           settings,
           selectedItemIds: [],
+          isRefreshing: false,
+          refreshingFeedIds: [],
+          refreshProgress: undefined,
           // Tri IA et briefing décrivent les articles remplacés.
           aiTrendSelection: null,
           trendBriefing: null,
@@ -494,8 +589,8 @@ export const useRssStore = create<RssState>()(
       },
     }),
     {
-      name: `${STORAGE_KEY}-rss`,
-      storage: createRecordStorage(`${STORAGE_KEY}-rss`),
+      name: rssStorageKey,
+      storage: rssStorage,
       version: 5,
       partialize: (state) => ({
         feeds: state.feeds,
@@ -510,7 +605,12 @@ export const useRssStore = create<RssState>()(
       // Le stockage rend les articles par identifiant : l'ordre se refait ici.
       merge: (persisted, current) => {
         const stored = (persisted ?? {}) as Partial<RssState>
-        return { ...current, ...stored, items: sortItems(stored.items ?? current.items) }
+        return {
+          ...current,
+          ...stored,
+          items: sortItems(stored.items ?? current.items),
+          settings: { ...defaultRssSettings, ...stored.settings },
+        }
       },
       migrate: (state) => {
         const persisted = (state ?? {}) as Partial<RssState>
