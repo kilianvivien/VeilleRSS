@@ -213,7 +213,7 @@ export function TrendBriefingPanel({
                 ? trimmedTopic
                   ? `${providerLabel} rédigera une synthèse factuelle de « ${trimmedTopic} » à partir des extraits RSS des ${formatWindow(windowHours)} écoulées. Les articles sont d’abord filtrés localement.`
                   : `${providerLabel} rédigera une synthèse détaillée des événements à partir d’une sélection locale d’extraits parmi les ${currentItemCount} article${currentItemCount > 1 ? 's' : ''} collecté${currentItemCount > 1 ? 's' : ''} sur ${formatWindow(windowHours)}.`
-                : 'Choisissez un fournisseur dans Paramètres → IA, section « Fournisseurs par fonctionnalité », ligne « Veille presse ».'}
+                : 'Choisissez un fournisseur pour la veille presse.'}
             </p>
           </div>
         ) : (

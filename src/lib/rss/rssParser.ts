@@ -1,6 +1,16 @@
 import type { ParsedRssFeed } from '@/types/rss'
 import { sanitizeRichHtml } from '@/lib/utils/sanitizeHtml'
 
+export interface OfflineFeedSource {
+  content: string
+  fullText: boolean
+  imageUrl?: string
+}
+
+type CaptureOfflineSource = (guid: string, link: string, source: OfflineFeedSource) => void
+const CONTENT_NAMESPACE = 'http://purl.org/rss/1.0/modules/content/'
+const MEDIA_NAMESPACE = 'http://search.yahoo.com/mrss/'
+
 function textContent(element: Element | Document, selector: string): string {
   return element.querySelector(selector)?.textContent?.trim() ?? ''
 }
@@ -64,7 +74,7 @@ export function isDatedRssItem<T extends { publishedAt: number | null }>(item: T
   return typeof item.publishedAt === 'number' && Number.isFinite(item.publishedAt)
 }
 
-function parseRssChannel(doc: Document, feedUrl: string): ParsedRssFeed {
+function parseRssChannel(doc: Document, feedUrl: string, capture?: CaptureOfflineSource): ParsedRssFeed {
   const channel = doc.querySelector('channel')
   if (!channel) {
     throw new Error('Flux RSS invalide: canal manquant.')
@@ -88,9 +98,24 @@ function parseRssChannel(doc: Document, feedUrl: string): ParsedRssFeed {
         'a10\\:updated',
       ])
     )
-    const rawSummary = firstText(item, ['description', 'summary', 'content\\:encoded'])
+    const body = item.getElementsByTagNameNS(CONTENT_NAMESPACE, 'encoded')[0]?.textContent?.trim() ?? ''
+    const rawSummary = firstText(item, ['description', 'summary']) || body
     const summary = htmlToText(rawSummary)
     const guid = firstText(item, ['guid']) || fallbackGuid(feedUrl, link, title, publishedAt)
+    if (capture) {
+      const image = [
+        ...item.querySelectorAll('enclosure'),
+        ...item.getElementsByTagNameNS(MEDIA_NAMESPACE, 'content'),
+        ...item.getElementsByTagNameNS(MEDIA_NAMESPACE, 'thumbnail'),
+      ]
+        .find((element) => element.localName === 'thumbnail' || element.getAttribute('medium') === 'image' ||
+          element.getAttribute('type')?.startsWith('image/'))
+      capture(guid, link, {
+        content: body || rawSummary,
+        fullText: Boolean(body),
+        imageUrl: image?.getAttribute('url') ?? undefined,
+      })
+    }
 
     return {
       guid,
@@ -114,7 +139,7 @@ function parseRssChannel(doc: Document, feedUrl: string): ParsedRssFeed {
   }
 }
 
-function parseAtomFeed(doc: Document, feedUrl: string): ParsedRssFeed {
+function parseAtomFeed(doc: Document, feedUrl: string, capture?: CaptureOfflineSource): ParsedRssFeed {
   const feed = doc.querySelector('feed')
   if (!feed) {
     throw new Error('Flux Atom invalide: racine manquante.')
@@ -127,6 +152,17 @@ function parseAtomFeed(doc: Document, feedUrl: string): ParsedRssFeed {
     const rawSummary = firstText(entry, ['summary', 'content'])
     const summary = htmlToText(rawSummary)
     const guid = firstText(entry, ['id']) || fallbackGuid(feedUrl, link, title, publishedAt)
+    if (capture) {
+      const content = entry.querySelector('content')
+      const body = content?.getAttribute('type') === 'xhtml' ? content.innerHTML : content?.textContent?.trim() ?? ''
+      const image = Array.from(entry.querySelectorAll('link[rel="enclosure"]'))
+        .find((element) => element.getAttribute('type')?.startsWith('image/'))
+      capture(guid, link, {
+        content: body || rawSummary,
+        fullText: Boolean(body),
+        imageUrl: image?.getAttribute('href') ?? undefined,
+      })
+    }
 
     return {
       guid,
@@ -153,7 +189,7 @@ function parseAtomFeed(doc: Document, feedUrl: string): ParsedRssFeed {
   }
 }
 
-export function parseRssFeed(xml: string, feedUrl: string): ParsedRssFeed {
+export function parseRssFeed(xml: string, feedUrl: string, capture?: CaptureOfflineSource): ParsedRssFeed {
   const doc = new DOMParser().parseFromString(xml, 'application/xml')
   const parserError = doc.querySelector('parsererror')
   if (parserError) {
@@ -162,10 +198,10 @@ export function parseRssFeed(xml: string, feedUrl: string): ParsedRssFeed {
 
   const rootName = doc.documentElement.nodeName.toLowerCase()
   if (rootName === 'rss' || doc.querySelector('channel')) {
-    return parseRssChannel(doc, feedUrl)
+    return parseRssChannel(doc, feedUrl, capture)
   }
   if (rootName === 'feed') {
-    return parseAtomFeed(doc, feedUrl)
+    return parseAtomFeed(doc, feedUrl, capture)
   }
 
   throw new Error('Format de flux non pris en charge. Utilisez RSS 1.0, RSS 2.0 ou Atom.')

@@ -126,6 +126,17 @@ function trendText(item: RssItem): string {
   return [item.title, item.categories.join(' ')].filter(Boolean).join(' ')
 }
 
+const termsByCategories = new WeakMap<string[], { title: string; terms: ReturnType<typeof extractTerms>; keys: Set<string> }>()
+
+function articleTerms(item: RssItem) {
+  const cached = termsByCategories.get(item.categories)
+  if (cached?.title === item.title) return cached
+  const terms = extractTerms(trendText(item))
+  const entry = { title: item.title, terms, keys: new Set(terms.map(({ key }) => key)) }
+  termsByCategories.set(item.categories, entry)
+  return entry
+}
+
 /**
  * Texte retenu pour les mots-clés suivis : titre, résumé et rubriques. Ici
  * l’utilisateur a nommé le mot cherché, donc une occurrence dans le résumé
@@ -186,7 +197,7 @@ function findBoilerplateTerms(items: RssItem[]): Map<string, Set<string>> {
   for (const item of items) {
     itemsPerFeed.set(item.feedId, (itemsPerFeed.get(item.feedId) ?? 0) + 1)
     const counts = termCountsPerFeed.get(item.feedId) ?? new Map<string, number>()
-    for (const term of extractTerms(trendText(item))) {
+    for (const term of articleTerms(item).terms) {
       counts.set(term.key, (counts.get(term.key) ?? 0) + 1)
     }
     termCountsPerFeed.set(item.feedId, counts)
@@ -221,7 +232,7 @@ export function computeTrends({
   const windowStart = now - windowMs
   const previousStart = windowStart - windowMs
   const bucketMs = windowMs / SPARKLINE_BUCKETS
-  const feedFilter = feedIds && feedIds.length > 0 ? new Set(feedIds) : null
+  const feedFilter = feedIds ? new Set(feedIds) : null
 
   const scoped = feedFilter ? items.filter((item) => feedFilter.has(item.feedId)) : items
 
@@ -251,7 +262,7 @@ export function computeTrends({
     sources.add(item.feedId)
     const feedBoilerplate = boilerplate.get(item.feedId)
 
-    for (const term of extractTerms(trendText(item))) {
+    for (const term of articleTerms(item).terms) {
       if (feedBoilerplate?.has(term.key)) continue
 
       let accumulator = accumulators.get(term.key)
@@ -282,7 +293,7 @@ export function computeTrends({
   const previousCounts = new Map<string, number>()
   for (const item of previousItems) {
     const feedBoilerplate = boilerplate.get(item.feedId)
-    for (const term of extractTerms(trendText(item))) {
+    for (const term of articleTerms(item).terms) {
       if (feedBoilerplate?.has(term.key)) continue
       previousCounts.set(term.key, (previousCounts.get(term.key) ?? 0) + 1)
     }
@@ -349,7 +360,7 @@ function computeFocus({ focus, currentItems, previousItems, boilerplate, windowS
   const matches = (item: RssItem) => focus.kind === 'keyword'
     ? matchesKeyword(keywordText(item), focus.label)
     : !boilerplate.get(item.feedId)?.has(focus.key)
-      && extractTerms(trendText(item)).some((term) => term.key === focus.key)
+      && articleTerms(item).keys.has(focus.key)
   const current = currentItems.filter(matches)
   const previous = previousItems.filter(matches)
   const buckets = new Array<number>(SPARKLINE_BUCKETS).fill(0)
@@ -414,7 +425,7 @@ export function computeRelatedTrendTerms({
     const timestamp = itemTimestamp(item)
     const bucket = bucketIndex(timestamp, windowStart, bucketMs)
 
-    for (const term of extractTerms(trendText(item))) {
+    for (const term of articleTerms(item).terms) {
       if (belongsToParent(term.key)) continue
 
       let accumulator = accumulators.get(term.key)
@@ -710,7 +721,7 @@ export function filterItemsByTerm(items: RssItem[], termKey: string): RssItem[] 
   const words = termKey.split(' ').filter(Boolean)
   if (words.length === 0) return items
   return items.filter((item) => {
-    const keys = new Set(extractTerms(trendText(item)).map((term) => term.key))
+    const { keys } = articleTerms(item)
     return keys.has(termKey) || words.every((word) => keys.has(word))
   })
 }

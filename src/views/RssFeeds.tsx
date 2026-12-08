@@ -12,6 +12,7 @@ import {
 import * as Dialog from '@radix-ui/react-dialog'
 import {
   ArrowUp,
+  BookmarkPlus,
   Check,
   CheckCheck,
   Download,
@@ -37,11 +38,11 @@ import { Button, Input, LoadingSpinner, Modal, Select } from '@/components/ui'
 import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import { MenuButton } from '@/components/ui/MenuButton'
 import { Sparkline } from '@/components/rss/Sparkline'
-import { ConstellationView } from '@/components/rss/ConstellationView'
 import { TrendFocusCard } from '@/components/rss/TrendFocusCard'
 import { AppNavRail, ArticlesIcon, ConstellationIcon } from '@/components/rss/AppNavRail'
 import { AppIcon } from '@/components/rss/AppIcon'
 import { AddSourcesButton } from '@/components/rss/AddSourcesButton'
+import { ReadingLibrary, type LibrarySection } from '@/components/rss/ReadingLibrary'
 import { TREND_TONE_COLOR, formatTrendDelta, trendTone } from '@/components/rss/trendTone'
 import { SearchBar } from '@/components/search'
 import {
@@ -54,7 +55,7 @@ import {
 } from '@/components/rss'
 import { computeFeedStats, getFeedHealth, useRssStore, type RssFeedHealth } from '@/stores/rssStore'
 import { useSettingsStore } from '@/stores/settingsStore'
-import type { RssDensity, RssFeed, RssItem, RssItemTranslation, RssSortMode } from '@/types/rss'
+import type { RssDensity, RssFeed, RssItem, RssItemTranslation, RssSavedSearch, RssSortMode } from '@/types/rss'
 import { cn } from '@/lib/utils/cn'
 import { validateRssFeedUrl } from '@/lib/rss/rssUrlValidation'
 import { exportFeedsToOpml, parseOpml } from '@/lib/rss/opml'
@@ -68,6 +69,7 @@ import {
 import { REFRESH_INTERVAL_OPTIONS, REFRESH_OFF } from '@/lib/rss/refreshIntervals'
 import { applyStoredTrendSelection } from '@/lib/rss/trendSelection'
 import { foldForMatching } from '@/lib/rss/textAnalysis'
+import { searchableArticleText } from '@/lib/rss/articleSearch'
 import type { CatalogFeed } from '@/lib/rss/feedCatalog'
 import { openFileDialog, saveFile } from '@/lib/platform/fileService'
 import { confirmDialog } from '@/lib/platform/dialogService'
@@ -96,6 +98,9 @@ const FeedCatalogModal = lazy(() =>
 )
 const TrendBriefingPanel = lazy(() =>
   import('@/components/rss/TrendBriefingPanel').then((m) => ({ default: m.TrendBriefingPanel }))
+)
+const ConstellationView = lazy(() =>
+  import('@/components/rss/ConstellationView').then((m) => ({ default: m.ConstellationView }))
 )
 const SettingsModal = lazy(() =>
   import('@/components/settings/SettingsModal').then((m) => ({ default: m.SettingsModal }))
@@ -151,11 +156,12 @@ function itemTime(item: RssItem): number {
   return item.publishedAt ?? item.fetchedAt
 }
 
-export function RssFeeds() {
+export function RssFeeds({ startAction }: { startAction?: 'catalog' | 'url' } = {}) {
   const feeds = useRssStore((state) => state.feeds)
   const items = useRssStore((state) => state.items)
   const selectedItemIds = useRssStore((state) => state.selectedItemIds)
   const isRefreshing = useRssStore((state) => state.isRefreshing)
+  const refreshProgress = useRssStore((state) => state.refreshProgress)
   const refreshingFeedIds = useRssStore((state) => state.refreshingFeedIds)
   const settings = useRssStore((state) => state.settings)
   const addFeed = useRssStore((state) => state.addFeed)
@@ -198,7 +204,15 @@ export function RssFeeds() {
     trendProvider !== 'heuristic' && isProviderConfigured(trendProvider, aiSettings)
 
   const [feedUrl, setFeedUrl] = useState('')
-  const [activeFeedId, setActiveFeedId] = useState<string | null>(null)
+  const [scope, setScope] = useState<RssSavedSearch['source']>(null)
+  const activeFeedId = scope?.kind === 'feed' ? scope.value : null
+  const [activePackId, setActivePackId] = useState<string | null>(null)
+  const [librarySection, setLibrarySection] = useState<LibrarySection | null>(null)
+  const readerQueueRef = useRef<string[]>([])
+  const setActiveFeedId = (id: string | null) => {
+    setActivePackId(null)
+    setScope(id ? { kind: 'feed', value: id } : null)
+  }
   const [smartView, setSmartView] = useState<SmartView>('all')
   const [query, setQuery] = useState('')
   const [sortMode, setSortMode] = useState<RssSortMode>('recent')
@@ -246,6 +260,7 @@ export function RssFeeds() {
   const [editRefreshInterval, setEditRefreshInterval] = useState<number | null>(null)
   const [showBackToTop, setShowBackToTop] = useState(false)
   const [showSettingsModal, setShowSettingsModal] = useState(false)
+  const [settingsTarget, setSettingsTarget] = useState<'briefing' | undefined>()
   const [showCatalog, setShowCatalog] = useState(false)
   /**
    * Les modales paresseuses restent montées une fois ouvertes : Radix a besoin
@@ -261,15 +276,21 @@ export function RssFeeds() {
   useEffect(() => {
     if (showSettingsModal) setHasOpenedSettings(true)
   }, [showSettingsModal])
+  useEffect(() => {
+    if (!startAction) return
+    setRightPane('article')
+    setShowCatalog(startAction === 'catalog')
+    setShowAddFeedModal(startAction === 'url')
+  }, [startAction])
   const [translatingId, setTranslatingId] = useState<string | null>(null)
   const [translationErrors, setTranslationErrors] = useState<Record<string, string>>({})
   const [showOriginalIds, setShowOriginalIds] = useState<Set<string>>(new Set())
   const [isRefiningTrends, setIsRefiningTrends] = useState(false)
   const [trendRefinementError, setTrendRefinementError] = useState<string | null>(null)
   const trendRefinementAbortRef = useRef<AbortController | null>(null)
-  const [rightPane, setRightPane] = useState<RightPane>(
-    settings.showTrendsByDefault === false ? 'article' : 'trends'
-  )
+  const [selectedPane, setRightPane] = useState<RightPane | null>(null)
+  const [startedOffline] = useState(() => typeof navigator !== 'undefined' && !navigator.onLine)
+  const rightPane = selectedPane ?? (startedOffline || settings.showTrendsByDefault === false || !feeds.length ? 'article' : 'trends')
   const [isGeneratingBriefing, setIsGeneratingBriefing] = useState(false)
   const [briefingError, setBriefingError] = useState<string | null>(null)
   const briefingAbortRef = useRef<AbortController | null>(null)
@@ -302,6 +323,7 @@ export function RssFeeds() {
    * colonnes ; `isDesktop` évite de monter deux fois les mêmes composants.
    */
   const isDesktop = useMediaQuery('(min-width: 1024px)')
+  const isWideDesktop = useMediaQuery('(min-width: 1280px)')
   const isOnline = useOnlineStatus()
   const [isSourcesOpen, setIsSourcesOpen] = useState(false)
 
@@ -345,8 +367,8 @@ export function RssFeeds() {
   }, [])
 
   useEffect(() => {
-    if (isDesktop) setIsSourcesOpen(false)
-  }, [isDesktop])
+    if (isWideDesktop) setIsSourcesOpen(false)
+  }, [isWideDesktop])
 
   const deferredQuery = useDeferredValue(query)
   const deferredTrendItems = useDeferredValue(items, EMPTY_RSS_ITEMS)
@@ -401,6 +423,17 @@ export function RssFeeds() {
       })
   }, [feeds])
 
+  const sourceGroup = scope?.kind === 'group' ? settings.sourceGroups?.find(({ id }) => id === scope.value) : null
+  const sourceIds = useMemo(() => {
+    if (!scope) return undefined
+    if (scope.kind === 'feed') return [scope.value]
+    if (scope.kind === 'group') return sourceGroup?.feedIds ?? []
+    return feeds.filter((feed) => (feed.category?.trim() || UNCATEGORIZED) === scope.value).map(({ id }) => id)
+  }, [scope, feeds, sourceGroup])
+  const scopedFeeds = useMemo(() => sourceIds ? new Set(sourceIds) : null, [sourceIds])
+  const activePack = settings.readingPacks?.find(({ id }) => id === activePackId)
+  const packIds = useMemo(() => activePack ? new Set(activePack.itemIds) : null, [activePack])
+
   const totals = useMemo(
     () => ({
       all: items.length,
@@ -414,17 +447,13 @@ export function RssFeeds() {
     const foldedQuery = foldForMatching(normalizedQuery)
 
     let filtered = items.filter((item) => {
-      if (activeFeedId && item.feedId !== activeFeedId) return false
+      if (scopedFeeds && !scopedFeeds.has(item.feedId)) return false
+      if (packIds && !packIds.has(item.id)) return false
       if (smartView === 'unread' && item.readAt) return false
       if (smartView === 'saved' && !item.savedAt) return false
       if (!foldedQuery) return true
 
-      const feed = feedById.get(item.feedId)
-      return foldForMatching(
-        [item.title, item.summary, item.contentSnippet, item.author, feed?.title]
-          .filter(Boolean)
-          .join(' ')
-      ).includes(foldedQuery)
+      return searchableArticleText(item, feedById.get(item.feedId)?.title).includes(foldedQuery)
     })
 
     if (activeTerm) {
@@ -433,17 +462,21 @@ export function RssFeeds() {
         : filterItemsByTerm(filtered, activeTerm.key)
     }
 
-    return [...filtered].sort((a, b) => {
+    if (sortMode === 'recent') return filtered
+    const collator = new Intl.Collator('fr')
+    return filtered.sort((a, b) => {
       if (sortMode === 'oldest') return itemTime(a) - itemTime(b)
       if (sortMode === 'source') {
         const titleA = feedById.get(a.feedId)?.title ?? ''
         const titleB = feedById.get(b.feedId)?.title ?? ''
-        const byTitle = titleA.localeCompare(titleB, 'fr')
+        const byTitle = collator.compare(titleA, titleB)
         if (byTitle !== 0) return byTitle
       }
       return itemTime(b) - itemTime(a)
     })
-  }, [activeFeedId, activeTerm, feedById, items, normalizedQuery, smartView, sortMode])
+  }, [activeTerm, feedById, items, normalizedQuery, packIds, scopedFeeds, smartView, sortMode])
+  const visibleItemsRef = useRef(visibleItems)
+  useLayoutEffect(() => { visibleItemsRef.current = visibleItems }, [visibleItems])
 
   const trendReport = useMemo(
     () =>
@@ -451,10 +484,10 @@ export function RssFeeds() {
         items: deferredTrendItems,
         windowHours: trendWindowHours,
         watchedKeywords,
-        feedIds: activeFeedId ? [activeFeedId] : undefined,
+        feedIds: sourceIds,
         focus: activeTerm,
       }),
-    [activeFeedId, activeTerm, deferredTrendItems, trendWindowHours, watchedKeywords]
+    [sourceIds, activeTerm, deferredTrendItems, trendWindowHours, watchedKeywords]
   )
 
   // Le tri IA est rejoué sur chaque rapport recalculé : il survit donc à
@@ -553,16 +586,18 @@ export function RssFeeds() {
   const briefingTopic = settings.briefingTopic ?? ''
   const briefingReport = useMemo(
     () =>
-      briefingWindowHours === trendWindowHours
+      rightPane !== 'briefing' || (briefingWindowHours === trendWindowHours && !activeTerm)
         ? trendReport
         : computeTrends({
             items: deferredTrendItems,
             windowHours: briefingWindowHours,
             watchedKeywords,
-            feedIds: activeFeedId ? [activeFeedId] : undefined,
+            feedIds: sourceIds,
           }),
     [
-      activeFeedId,
+      sourceIds,
+      activeTerm,
+      rightPane,
       briefingWindowHours,
       deferredTrendItems,
       trendReport,
@@ -594,7 +629,7 @@ export function RssFeeds() {
         report: displayedBriefingReport,
         items,
         feeds,
-        feedIds: activeFeedId ? [activeFeedId] : undefined,
+        feedIds: sourceIds,
         topic: briefingTopic,
         provider: trendProvider,
         settings: aiSettings,
@@ -620,7 +655,7 @@ export function RssFeeds() {
       }
     }
   }, [
-    activeFeedId,
+    sourceIds,
     aiSettings,
     briefingTopic,
     briefingWindowHours,
@@ -635,6 +670,7 @@ export function RssFeeds() {
   ])
 
   const activeFeed = activeFeedId ? feedById.get(activeFeedId) : null
+  const scopeLabel = activeFeed?.title ?? sourceGroup?.name ?? (scope?.kind === 'category' ? scope.value : null)
   const openItem = openItemId ? (itemById.get(openItemId) ?? null) : null
   const selectedCount = selectedItemIds.length
 
@@ -652,6 +688,10 @@ export function RssFeeds() {
       // position pour ne pas renvoyer l'utilisateur en haut au retour.
       listScrollTopRef.current = articleListRef.current?.scrollTop ?? 0
       readerNavigatedIdRef.current = null
+      const currentItems = visibleItemsRef.current
+      readerQueueRef.current = currentItems.some(({ id }) => id === item.id)
+        ? currentItems.map(({ id }) => id)
+        : [item.id]
       setOpenItemId(item.id)
       setRightPane('article')
       if (settings.markReadOnOpen !== false && !item.readAt) {
@@ -666,10 +706,10 @@ export function RssFeeds() {
    * l'on vient de quitter, filtres et tri compris. Naviguer depuis le lecteur
    * suit donc exactement l'ordre affiché à l'écran.
    */
-  const openItemIndex = useMemo(
-    () => (openItemId ? visibleItems.findIndex((item) => item.id === openItemId) : -1),
-    [openItemId, visibleItems]
-  )
+  const readingQueue = useMemo(() => openItemId
+    ? readerQueueRef.current.filter((id) => itemById.has(id))
+    : [], [itemById, openItemId])
+  const openItemIndex = openItemId ? readingQueue.indexOf(openItemId) : -1
 
   /**
    * Article précédent (-1) ou suivant (+1) depuis le lecteur.
@@ -682,19 +722,20 @@ export function RssFeeds() {
     (offset: 1 | -1) => {
       if (openItemIndex < 0) return
       const targetIndex = openItemIndex + offset
-      const target = visibleItems[targetIndex]
+      const target = itemById.get(readingQueue[targetIndex])
       if (!target) return
 
       // La liste ne peint qu'un lot à la fois : au-delà, la ligne n'existerait
       // pas au retour et le recentrage tomberait à côté.
-      setRenderedItemCount((count) => Math.max(count, targetIndex + 1))
+      const visibleIndex = visibleItems.findIndex(({ id }) => id === target.id)
+      setRenderedItemCount((count) => Math.max(count, visibleIndex + 1))
       readerNavigatedIdRef.current = target.id
       setOpenItemId(target.id)
       if (settings.markReadOnOpen !== false && !target.readAt) {
         markRead([target.id])
       }
     },
-    [markRead, openItemIndex, settings.markReadOnOpen, visibleItems]
+    [itemById, markRead, openItemIndex, readingQueue, settings.markReadOnOpen, visibleItems]
   )
 
   const handleAddFeed = async () => {
@@ -727,6 +768,7 @@ export function RssFeeds() {
       const id = await addFeed(feedUrl, { allowHttp })
       setFeedUrl('')
       setActiveFeedId(id)
+      setRightPane('article')
       setShowAddFeedModal(false)
     } catch (addError) {
       setAddFeedError(
@@ -744,22 +786,34 @@ export function RssFeeds() {
   }
 
   const handleAddCatalogFeeds = useCallback(
-    (catalogFeeds: CatalogFeed[], category: string) => {
+    async (catalogFeeds: CatalogFeed[], category: string) => {
       setError(null)
       const result = addCatalogFeeds(catalogFeeds, category)
       if (result.added === 0) {
         setNotice('Ces sources sont déjà dans votre liste.')
-        return
+        return { added: 0, failed: 0 }
       }
 
       setNotice(
         `${result.added} source${result.added > 1 ? 's' : ''} ajoutée${result.added > 1 ? 's' : ''}. Chargement en cours…`
       )
-      void Promise.allSettled(result.feedIds.map((feedId) => refreshFeed(feedId))).then(() => {
-        setNotice(
-          `${result.added} source${result.added > 1 ? 's' : ''} ajoutée${result.added > 1 ? 's' : ''}.`
-        )
-      })
+      setRightPane('article')
+      let done = 0
+      let failed = 0
+      await Promise.all(result.feedIds.map(async (feedId) => {
+        try {
+          await refreshFeed(feedId)
+        } catch {
+          failed++
+        } finally {
+          done++
+          setNotice(`${result.added} sources ajoutées · ${done}/${result.added} chargées${failed ? ` · ${failed} échec(s)` : ''}`)
+        }
+      }))
+      setNotice(
+        `${result.added} source(s) ajoutée(s). ${failed ? `${failed} flux en échec, à consulter dans Sources.` : 'Chargement terminé.'}`
+      )
+      return { added: result.added, failed }
     },
     [addCatalogFeeds, refreshFeed]
   )
@@ -810,7 +864,7 @@ export function RssFeeds() {
   useEffect(() => {
     setRenderedItemCount(ARTICLE_BATCH_SIZE)
     listScrollTopRef.current = 0
-  }, [activeFeedId, activeTerm?.key, query, smartView, sortMode])
+  }, [scope, activePackId, activeTerm?.key, query, smartView, sortMode])
 
   /**
    * Restaure la position de la liste au retour du lecteur (mobile).
@@ -924,14 +978,18 @@ export function RssFeeds() {
   }
 
   const handleMarkAllRead = async () => {
-    const scopeLabel = activeFeed ? `« ${activeFeed.title} »` : 'tous les flux'
-    const unreadCount = activeFeed ? (feedStats.get(activeFeed.id)?.unread ?? 0) : totals.unread
+    const scopedUnread = scope || activePack ? items.filter((item) =>
+      !item.readAt && (!scopedFeeds || scopedFeeds.has(item.feedId)) && (!packIds || packIds.has(item.id))
+    ) : null
+    const scopeName = scopeLabel ?? activePack?.name
+    const confirmationScope = scopeName ? `« ${scopeName} »` : 'tous les flux'
+    const unreadCount = scopedUnread?.length ?? totals.unread
     if (unreadCount === 0) return
 
     const confirmed = await confirmDialog(
       unreadCount === 1
-        ? `Marquer comme lu l’unique article non lu de ${scopeLabel} ?`
-        : `Marquer comme lus les ${unreadCount} articles non lus de ${scopeLabel} ?`,
+        ? `Marquer comme lu l’unique article non lu de ${confirmationScope} ?`
+        : `Marquer comme lus les ${unreadCount} articles non lus de ${confirmationScope} ?`,
       {
         title: 'Tout marquer comme lu ?',
         okLabel: 'Marquer lu',
@@ -939,7 +997,8 @@ export function RssFeeds() {
       }
     )
     if (confirmed) {
-      markAllRead(activeFeedId)
+      if (scopedUnread) markRead(scopedUnread.map(({ id }) => id))
+      else markAllRead()
     }
   }
 
@@ -970,13 +1029,24 @@ export function RssFeeds() {
           )
         : false
       const result = importFeeds(entries, { allowHttp })
+      let failed = 0
       if (settings.refreshImportedFeeds && result.feedIds.length > 0) {
-        await Promise.allSettled(result.feedIds.map((feedId) => refreshFeed(feedId)))
+        let complete = 0
+        await Promise.all(result.feedIds.map(async (feedId) => {
+          try {
+            await refreshFeed(feedId)
+          } catch {
+            failed++
+          } finally {
+            complete++
+            setNotice(`Import OPML · ${complete}/${result.added} flux traités`)
+          }
+        }))
       }
 
       setNotice(
         result.added > 0
-          ? `${result.added} flux importé${result.added > 1 ? 's' : ''}. ${result.skipped} ignoré${result.skipped > 1 ? 's' : ''}.`
+          ? `${result.added} flux importé${result.added > 1 ? 's' : ''}. ${result.skipped} ignoré${result.skipped > 1 ? 's' : ''}.${failed ? ` ${failed} flux en échec.` : ''}`
           : `Aucun nouveau flux importé. ${result.skipped} ignoré${result.skipped > 1 ? 's' : ''}.`
       )
     } catch (importError) {
@@ -1110,6 +1180,7 @@ export function RssFeeds() {
         return
       }
       if (value === 'settings') {
+        setSettingsTarget(undefined)
         setShowSettingsModal(true)
         return
       }
@@ -1131,6 +1202,40 @@ export function RssFeeds() {
     []
   )
 
+  const startAddUrl = () => {
+    setShowCatalog(false)
+    setIsSourcesOpen(false)
+    setAddFeedError(null)
+    setShowAddFeedModal(true)
+  }
+
+  function showLibrary(section: LibrarySection) {
+    setIsSourcesOpen(false)
+    setLibrarySection(section)
+  }
+
+  function openLibraryView(source: RssSavedSearch['source'], search?: RssSavedSearch, packId?: string) {
+    setScope(source)
+    setActivePackId(packId ?? null)
+    setSmartView(search?.view ?? 'all')
+    setQuery(search?.query ?? '')
+    setActiveTerm(search?.term ?? null)
+    setOpenItemId(null)
+    setRightPane('article')
+    setLibrarySection(null)
+    if (packId) {
+      setSelectedItems([])
+      const pack = settings.readingPacks?.find(({ id }) => id === packId)
+      if (pack) setShowOriginalIds((current) => new Set([...current, ...pack.itemIds]))
+    }
+  }
+
+  const sourceGroupButton = (
+    <Button variant="ghost" className="mb-1 w-full justify-start" onClick={() => showLibrary('groups')}>
+      <Library className="h-4 w-4" aria-hidden="true" /> Groupes de sources
+    </Button>
+  )
+
   // ── Blocs partagés entre la composition bureau et la composition mobile ──
 
   /** Rail des sources : colonne de gauche au bureau, tiroir sur mobile. */
@@ -1145,14 +1250,14 @@ export function RssFeeds() {
       variant={isDesktop ? 'sidebar' : 'drawer'}
       onSelectFeed={(feedId) => {
         setActiveFeedId(feedId)
-        if (!isDesktop) setIsSourcesOpen(false)
+        setIsSourcesOpen(false)
       }}
-      onRefreshFeed={(feedId) => void refreshFeed(feedId)}
+      onRefreshFeed={(feedId) => void refreshFeed(feedId).catch(() => undefined)}
       onToggleFeed={(feed) => updateFeed(feed.id, { enabled: !feed.enabled })}
       onEditFeed={(feed) => {
         // Le formulaire d'édition s'ouvre en modal au-dessus du tiroir :
         // on replie le tiroir pour laisser la place sur mobile.
-        if (!isDesktop) setIsSourcesOpen(false)
+        setIsSourcesOpen(false)
         startEditFeed(feed)
       }}
       onDeleteFeed={(feed) => void handleDeleteFeed(feed)}
@@ -1196,6 +1301,13 @@ export function RssFeeds() {
     </div>
   )
 
+  const handleRefreshAll = useCallback(async () => {
+    if (useRssStore.getState().isRefreshing) return
+    await refreshAllFeeds()
+    const progress = useRssStore.getState().refreshProgress
+    if (progress?.failed) setNotice(`${progress.failed} flux en échec sur ${progress.total}. Consultez Sources pour les réessayer.`)
+  }, [refreshAllFeeds, setNotice])
+
 
   /**
    * Tirer pour rafraîchir : seul geste de rafraîchissement sur mobile, le
@@ -1204,7 +1316,7 @@ export function RssFeeds() {
    */
   const pullToRefresh = usePullToRefresh(articleListNode, {
     enabled: !isDesktop && isOnline && feeds.length > 0,
-    onRefresh: refreshAllFeeds,
+    onRefresh: handleRefreshAll,
   })
 
   /**
@@ -1258,6 +1370,9 @@ export function RssFeeds() {
               label="Options des articles"
               className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-[var(--hover)]"
               entries={[
+                { label: 'Recherches enregistrées', icon: <Library className="h-4 w-4" aria-hidden="true" />, onSelect: () => showLibrary('searches') },
+                { label: 'Groupes de sources', onSelect: () => showLibrary('groups') },
+                { label: 'Packs hors connexion', icon: <Download className="h-4 w-4" aria-hidden="true" />, onSelect: () => showLibrary('packs') },
                 { label: 'Sélectionner les articles visibles', icon: <ListChecks className="h-4 w-4" aria-hidden="true" />, onSelect: handleSelectVisible, disabled: visibleItems.length === 0 },
                 { label: 'Marquer tout comme lu', icon: <CheckCheck className="h-4 w-4" aria-hidden="true" />, onSelect: () => void handleMarkAllRead(), disabled: totals.unread === 0 },
                 ...SORT_OPTIONS.map((option) => ({
@@ -1272,7 +1387,16 @@ export function RssFeeds() {
             </MenuButton>
           </div>
 
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
+        </div>
+        <div
+          ref={setArticleListElement}
+          data-testid="article-scroller"
+          className={cn(
+            'min-h-0 flex-1 overflow-auto overscroll-contain',
+            !isDesktop && 'touch-pan-y'
+          )}
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-2 border-b border-[var(--border)] px-4 py-2">
             <SearchBar value={query} onChange={setQuery} placeholder="Rechercher…" className="min-w-[8rem] flex-1" />
             <span
               className="shrink-0 font-mono text-xs text-[var(--text-muted)] tabular-nums"
@@ -1281,9 +1405,13 @@ export function RssFeeds() {
             >
               {visibleItems.length}
             </span>
-            {activeFeed ? (
+            <button type="button" className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--hover)]"
+              onClick={() => showLibrary('searches')} aria-label="Recherches enregistrées" title="Recherches enregistrées">
+              <BookmarkPlus className="h-4 w-4" aria-hidden="true" />
+            </button>
+            {scopeLabel || activePack ? (
               <span className="flex min-h-11 max-w-full min-w-0 items-center gap-1.5 rounded-full border border-[var(--border-strong)] pl-3 text-xs text-[var(--text-primary)]">
-                <span className="truncate font-medium">{activeFeed.title}</span>
+                <span className="truncate font-medium">{scopeLabel ?? activePack?.name}</span>
                 <button
                   type="button"
                   onClick={() => setActiveFeedId(null)}
@@ -1293,6 +1421,11 @@ export function RssFeeds() {
                   <X className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </span>
+            ) : null}
+            {smartView === 'saved' && !activePack ? (
+              <Button variant="ghost" size="sm" onClick={() => showLibrary('packs')}>
+                <Download className="h-4 w-4" aria-hidden="true" /> Packs
+              </Button>
             ) : null}
             {activeTerm ? (
               <span className="flex min-h-11 max-w-full min-w-0 items-center gap-1.5 rounded-full border border-[var(--accent)] bg-[var(--accent-muted)] pl-3 text-xs text-[var(--text-primary)]">
@@ -1309,19 +1442,6 @@ export function RssFeeds() {
               </span>
             ) : null}
           </div>
-        </div>
-
-        <div
-          ref={setArticleListElement}
-          data-testid="article-scroller"
-          className={cn(
-            'min-h-0 flex-1 overflow-auto overscroll-contain',
-            // Posé en permanence, pas seulement pendant la traction : le
-            // compositeur doit savoir dès le premier contact qu'il nous laisse
-            // l'horizontale et que le geste vertical peut être intercepté.
-            !isDesktop && 'touch-pan-y'
-          )}
-        >
           {pullToRefresh.pull > 0 || pullToRefresh.refreshing ? (
             <div
               className="pointer-events-none flex items-center justify-center overflow-hidden"
@@ -1352,7 +1472,15 @@ export function RssFeeds() {
             </div>
           ) : null}
           {visibleItems.length === 0 ? (
-            <EmptyState hasFeeds={feeds.length > 0} onOpenCatalog={() => setShowCatalog(true)} />
+            <EmptyState
+              hasFeeds={feeds.length > 0 || items.length > 0}
+              hasFilters={Boolean(normalizedQuery || activeTerm || scope || activePack)}
+              hasItems={items.length > 0}
+              view={smartView}
+              onOpenCatalog={() => setShowCatalog(true)}
+              onAddUrl={startAddUrl}
+              onReset={() => openLibraryView(null)}
+            />
           ) : (
             <>
               {trendChips.length > 0 && !activeTerm && !normalizedQuery ? (
@@ -1450,6 +1578,13 @@ export function RssFeeds() {
                 className="flex min-h-11 items-center rounded-full px-3 text-xs text-[var(--text-secondary)] transition-colors sm:min-h-9 pointer-fine:hover:bg-[var(--hover)] pointer-fine:hover:text-[var(--text-primary)]"
               >
                 Effacer
+              </button>
+              <button
+                type="button"
+                onClick={() => showLibrary('packs')}
+                className="flex min-h-11 items-center gap-1.5 rounded-full px-3 text-xs text-[var(--text-secondary)] hover:bg-[var(--hover)]"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" /> Créer un pack
               </button>
               <button
                 type="button"
@@ -1590,9 +1725,16 @@ export function RssFeeds() {
 
   /** Vue « Tendances » du bureau : la constellation, avec le classement détaillé à droite. */
   const constellationElement = (
+    <Suspense fallback={lazyPanelFallback}>
     <ConstellationView
       {...constellationProps}
       compact={!isDesktop}
+      emptyActions={feeds.length === 0 ? (
+        <div className="flex flex-wrap justify-center gap-2">
+          <Button onClick={() => setShowCatalog(true)}>Choisir des sources</Button>
+          <Button variant="secondary" onClick={startAddUrl}>Coller une URL</Button>
+        </div>
+      ) : undefined}
       toolbar={trendsToolbarElement}
       activeWatched={activeTerm?.kind === 'keyword' ? activeTerm.label : null}
       onSelectWatched={(term) => {
@@ -1618,6 +1760,7 @@ export function RssFeeds() {
         ) : undefined
       }
     />
+    </Suspense>
   )
 
   const briefingPanelElement = (
@@ -1638,7 +1781,10 @@ export function RssFeeds() {
           clearTrendBriefing()
           setBriefingError(null)
         }}
-        onOpenSettings={() => setShowSettingsModal(true)}
+        onOpenSettings={() => {
+          setSettingsTarget('briefing')
+          setShowSettingsModal(true)
+        }}
         topicSuggestions={displayedTrendReport.terms.slice(0, 6).map((term) => term.label)}
       />
     </Suspense>
@@ -1699,13 +1845,13 @@ export function RssFeeds() {
         !isDesktop && openItemIndex > 0 ? () => goToAdjacentItem(-1) : undefined
       }
       onNextItem={
-        !isDesktop && openItemIndex >= 0 && openItemIndex < visibleItems.length - 1
+        !isDesktop && openItemIndex >= 0 && openItemIndex < readingQueue.length - 1
           ? () => goToAdjacentItem(1)
           : undefined
       }
       position={
         !isDesktop && openItemIndex >= 0
-          ? { index: openItemIndex, total: visibleItems.length }
+          ? { index: openItemIndex, total: readingQueue.length }
           : undefined
       }
       onTranslate={() => {
@@ -1742,6 +1888,11 @@ export function RssFeeds() {
             Hors connexion — vos articles restent consultables.
           </span>
         </div>
+      ) : isRefreshing && refreshProgress && refreshProgress.total > 0 ? (
+        <div role="status" className="shrink-0 border-b border-[var(--border)] px-4 py-1.5 text-xs text-[var(--text-secondary)]">
+          Actualisation · {refreshProgress.done}/{refreshProgress.total} flux traités
+          {refreshProgress.failed ? ` · ${refreshProgress.failed} échec(s)` : ''}
+        </div>
       ) : error || notice ? (
         <div
           className={cn(
@@ -1769,7 +1920,7 @@ export function RssFeeds() {
 
   return (
     <div className="relative flex h-full flex-col overflow-hidden bg-[var(--bg-primary)]">
-      {isDesktop ? null : (
+      {isDesktop || (rightPane === 'article' && openItem) ? null : (
         /* En-tête compact mobile : marque, état et rafraîchissement. Sources
            et réglages vivent dans la barre d'onglets. */
         <header className="relative z-20 flex flex-shrink-0 items-center gap-1 bg-transparent px-2 pt-[calc(env(safe-area-inset-top)+0.625rem)] pb-2">
@@ -1787,7 +1938,7 @@ export function RssFeeds() {
           <button
             type="button"
             className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] disabled:opacity-40 active:bg-[var(--hover)]"
-            onClick={() => void refreshAllFeeds()}
+            onClick={() => void handleRefreshAll()}
             disabled={feeds.length === 0 || !isOnline || isRefreshing}
             title="Rafraîchir toutes les sources"
             aria-label="Rafraîchir toutes les sources"
@@ -1802,7 +1953,7 @@ export function RssFeeds() {
 
       {isDesktop ? (
         /* Bureau : rail de navigation, puis une vue plein écran. */
-        <div className="grid min-h-0 flex-1 grid-cols-[248px_minmax(0,1fr)]">
+        <div className="grid min-h-0 flex-1 grid-cols-[176px_minmax(0,1fr)] xl:grid-cols-[248px_minmax(0,1fr)]">
           <AppNavRail
             view={rightPane}
             onNavigate={setRightPane}
@@ -1816,7 +1967,7 @@ export function RssFeeds() {
             isOnline={isOnline}
             lastRefreshAt={lastRefreshAt}
             isDarkTheme={isDarkTheme}
-            onRefresh={() => void refreshAllFeeds()}
+            onRefresh={() => void handleRefreshAll()}
             onOpenCatalog={() => setShowCatalog(true)}
             onAddFeedUrl={() => {
               setAddFeedError(null)
@@ -1825,9 +1976,18 @@ export function RssFeeds() {
             onImportOpml={() => void handleImportOpml()}
             onExportOpml={() => void handleExportOpml()}
             onToggleTheme={() => updateAiSettings({ theme: isDarkTheme ? 'light' : 'dark' })}
-            onOpenSettings={() => setShowSettingsModal(true)}
+            onOpenSettings={() => {
+              setSettingsTarget(undefined)
+              setShowSettingsModal(true)
+            }}
           >
-            {feedRailElement}
+            {isWideDesktop ? (
+              <>{sourceGroupButton}{feedRailElement}</>
+            ) : (
+              <Button variant="ghost" className="w-full justify-start" data-mobile-sources="" onClick={() => setIsSourcesOpen(true)}>
+                <Rss className="h-4 w-4" aria-hidden="true" /> Sources
+              </Button>
+            )}
           </AppNavRail>
           <main className="flex min-h-0 flex-col border-l border-[var(--border)]">
             {statusBanner}
@@ -1867,8 +2027,10 @@ export function RssFeeds() {
               return tone === 'hot' || tone === 'new'
             })}
           />
+        </>
+      )}
 
-          {/* Tiroir des sources : le rail habituel dans un panneau coulissant. */}
+      {!isWideDesktop ? (
           <Dialog.Root open={isSourcesOpen} onOpenChange={setIsSourcesOpen}>
             <Dialog.Portal>
               <Dialog.Overlay className="animate-fade-in fixed inset-0 z-40 bg-black/45" />
@@ -1894,13 +2056,30 @@ export function RssFeeds() {
                     <X className="h-4 w-4" aria-hidden="true" />
                   </Button>
                 </div>
-                <div className="min-h-0 flex-1 overflow-auto p-2">{feedRailElement}</div>
+                <div className="min-h-0 flex-1 overflow-auto p-2">{sourceGroupButton}{feedRailElement}</div>
                 {railActionBar}
               </Dialog.Content>
             </Dialog.Portal>
           </Dialog.Root>
-        </>
-      )}
+      ) : null}
+
+      {librarySection ? (
+        <ReadingLibrary
+          key={librarySection}
+          section={librarySection}
+          onClose={() => {
+            setLibrarySection(null)
+            if (scope?.kind === 'group' && !useRssStore.getState().settings.sourceGroups?.some(({ id }) => id === scope.value)) setScope(null)
+            if (activePackId && !useRssStore.getState().settings.readingPacks?.some(({ id }) => id === activePackId)) setActivePackId(null)
+          }}
+          currentSearch={{ source: scope, query, view: smartView, term: activeTerm }}
+          categories={railGroups.map(({ category }) => category)}
+          onSearch={(search) => openLibraryView(search.source, search)}
+          onCategory={(category) => openLibraryView({ kind: 'category', value: category })}
+          onGroup={(id) => openLibraryView({ kind: 'group', value: id })}
+          onPack={(id) => openLibraryView(null, undefined, id)}
+        />
+      ) : null}
 
       {hasOpenedCatalog ? (
         <Suspense fallback={null}>
@@ -1909,11 +2088,7 @@ export function RssFeeds() {
             onOpenChange={setShowCatalog}
             subscribedUrls={subscribedUrls}
             onAddFeeds={handleAddCatalogFeeds}
-            onAddUrl={() => {
-              setShowCatalog(false)
-              setAddFeedError(null)
-              setShowAddFeedModal(true)
-            }}
+            onAddUrl={startAddUrl}
           />
         </Suspense>
       ) : null}
@@ -2007,7 +2182,7 @@ export function RssFeeds() {
 
       {hasOpenedSettings ? (
         <Suspense fallback={null}>
-          <SettingsModal open={showSettingsModal} onOpenChange={setShowSettingsModal} />
+          <SettingsModal open={showSettingsModal} onOpenChange={setShowSettingsModal} target={settingsTarget} />
         </Suspense>
       ) : null}
 
@@ -2015,26 +2190,39 @@ export function RssFeeds() {
   )
 }
 
-function EmptyState({ hasFeeds, onOpenCatalog }: { hasFeeds: boolean; onOpenCatalog: () => void }) {
+function EmptyState({ hasFeeds, hasFilters, hasItems, view, onOpenCatalog, onAddUrl, onReset }: {
+  hasFeeds: boolean
+  hasFilters: boolean
+  hasItems: boolean
+  view: SmartView
+  onOpenCatalog: () => void
+  onAddUrl: () => void
+  onReset: () => void
+}) {
+  const title = !hasFeeds ? 'Ajoutez vos premières sources' : hasFilters ? 'Aucun article ne correspond'
+    : view === 'saved' ? 'Aucun article sauvegardé' : view === 'unread' && hasItems ? 'Vous êtes à jour' : 'Aucun article disponible'
+  const detail = !hasFeeds ? 'Choisissez des médias dans le catalogue ou ajoutez un flux RSS ou Atom.'
+    : hasFilters ? 'Élargissez votre recherche ou effacez les filtres.'
+      : view === 'saved' ? 'Utilisez le signet sur un article pour le retrouver ici.'
+        : view === 'unread' && hasItems ? 'Les nouveaux articles apparaîtront ici au prochain rafraîchissement.'
+          : 'Rafraîchissez vos sources pour charger leurs derniers articles.'
   return (
     <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
       <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-[var(--hover)]">
         <Inbox className="h-6 w-6 text-[var(--text-muted)]" aria-hidden="true" />
       </div>
       <p className="text-sm font-medium text-[var(--text-primary)]">
-        {hasFeeds ? 'Aucun article ne correspond' : 'Aucune source suivie'}
+        {title}
       </p>
       <p className="mt-1 max-w-sm text-xs leading-5 text-[var(--text-secondary)]">
-        {hasFeeds
-          ? 'Modifiez la recherche, le filtre ou la source sélectionnée, puis rafraîchissez vos flux.'
-          : 'Partez d’un bouquet du catalogue — presse turque, agences, sources internationales — ou collez une URL de flux.'}
+        {detail}
       </p>
       {!hasFeeds ? (
-        <Button size="sm" variant="primary" className="mt-4" onClick={onOpenCatalog}>
-          <Library className="h-4 w-4" aria-hidden="true" />
-          Parcourir le catalogue
-        </Button>
-      ) : null}
+        <div className="mt-4 flex flex-wrap justify-center gap-2">
+          <Button size="sm" variant="primary" onClick={onOpenCatalog}>Choisir des sources</Button>
+          <Button size="sm" variant="secondary" onClick={onAddUrl}>Coller une URL</Button>
+        </div>
+      ) : hasFilters ? <Button className="mt-4" variant="secondary" onClick={onReset}>Effacer les filtres</Button> : null}
     </div>
   )
 }

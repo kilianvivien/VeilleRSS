@@ -32,6 +32,7 @@ interface ConstellationViewProps {
   activeWatched?: string | null
   onSelectWatched?: (term: string) => void
   onUnwatchTerm?: (term: string) => void
+  emptyActions?: ReactNode
 }
 
 const STREAM_SERIES = 5
@@ -67,8 +68,12 @@ export function ConstellationView({
   activeWatched = null,
   onSelectWatched,
   onUnwatchTerm,
+  emptyActions,
 }: ConstellationViewProps) {
   const graphRef = useRef<HTMLElement>(null)
+  const listRef = useRef<HTMLElement>(null)
+  const [presentation, setPresentation] = useState<'graph' | 'list'>('graph')
+  const showList = compact && presentation === 'list'
   const detailRef = useRef<HTMLDivElement>(null)
   const revealDetail = () => {
     if (!compact) return
@@ -90,6 +95,27 @@ export function ConstellationView({
           : { limit: 12 }
       ),
     [compact, report.terms]
+  )
+  const toneLabels = { hot: 'Forte hausse', new: 'Nouveau', calm: 'Stable', down: 'En baisse' }
+  const topicList = (
+    <ul className="divide-y divide-[var(--border)]">
+      {report.terms.map((term) => {
+        const tone = trendTone(term)
+        return (
+          <li key={term.key}>
+            <button type="button" onClick={() => selectTerm(term)} aria-pressed={term.key === activeKey}
+              className="flex min-h-11 w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs hover:bg-[var(--hover)] aria-pressed:bg-[var(--accent-muted)]">
+              <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full" style={{ background: TREND_TONE_COLOR[tone] }} />
+              <span className="min-w-0 flex-1 break-words font-medium text-[var(--text-primary)]">{term.label}</span>
+              <span className="shrink-0 text-right text-[var(--text-secondary)]">
+                <span className="block tabular-nums">{term.count} article{term.count > 1 ? 's' : ''}</span>
+                <span>{toneLabels[tone]}</span>
+              </span>
+            </button>
+          </li>
+        )
+      })}
+    </ul>
   )
   const fullscreen = useConstellationFullscreen(graphRef)
   const stageGraph = useMemo(() => {
@@ -292,24 +318,39 @@ export function ConstellationView({
           onRemove={onUnwatchTerm}
           onAdd={onWatchTerm}
         />
+        {compact && report.terms.length ? (
+          <div role="group" aria-label="Affichage des tendances" className="flex gap-2">
+            {([{ value: 'list', label: 'Liste' }, { value: 'graph', label: 'Constellation' }] as const).map(({ value, label }) => (
+              <button key={value} type="button" aria-pressed={presentation === value} onClick={() => setPresentation(value)}
+                className="min-h-11 rounded-full border border-[var(--border)] px-4 text-sm aria-pressed:bg-[var(--accent-muted)]">
+                {label}
+              </button>
+            ))}
+          </div>
+        ) : null}
         {report.terms.length === 0 && !focusPanel ? (
           <section className="flex flex-col items-center gap-3 rounded-[20px] border border-dashed border-[var(--border-strong)] bg-[var(--surface)] px-5 py-12 text-center">
             <Orbit className="h-8 w-8 text-[var(--link)]" aria-hidden="true" />
             <h2 className="font-serif text-2xl font-medium">La constellation se prépare</h2>
             <p className="max-w-md text-sm leading-6 text-[var(--text-muted)]">Pas encore assez d’articles sur la période. Ajoutez des sources ou élargissez la fenêtre d’analyse ci-dessus.</p>
+            {emptyActions}
           </section>
         ) : (
         <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
           <div className="flex min-w-0 flex-col gap-4">
-            {report.terms.length > 0 ? graphCard : null}
+            {report.terms.length > 0 ? showList ? (
+              <section ref={listRef} aria-label="Liste des sujets" className="min-w-0 rounded-[20px] border border-[var(--border)] bg-[var(--surface)] p-3">
+                {topicList}
+              </section>
+            ) : graphCard : null}
             {compact ? null : <TopicStream report={report} activeKey={activeKey} onSelectTerm={selectTerm} />}
           </div>
           {/* Un seul « sujet » à droite : le détail chiffré quand un sujet est
               choisi, flanqué des liens et articles ; sinon le sujet principal. */}
           <div ref={detailRef} tabIndex={-1} className="flex min-w-0 scroll-mt-4 flex-col gap-4 outline-none">
             {compact && (activeKey || activeWatched) ? (
-              <button type="button" className="flex min-h-11 items-center gap-2 self-start rounded-full px-3 text-xs text-[var(--link)] hover:bg-[var(--hover)]" onClick={() => graphRef.current?.scrollIntoView({ block: 'start', behavior: 'instant' })}>
-                <ArrowUp className="h-4 w-4" aria-hidden="true" /> Retour à la constellation
+              <button type="button" className="flex min-h-11 items-center gap-2 self-start rounded-full px-3 text-xs text-[var(--link)] hover:bg-[var(--hover)]" onClick={() => (showList ? listRef.current : graphRef.current)?.scrollIntoView({ block: 'start', behavior: 'instant' })}>
+                <ArrowUp className="h-4 w-4" aria-hidden="true" /> {showList ? 'Retour aux sujets' : 'Retour à la constellation'}
               </button>
             ) : null}
             {focusPanel ? (

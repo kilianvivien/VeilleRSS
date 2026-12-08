@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown, Database, Download, Eye, EyeOff, GraduationCap, Info, Moon, Palette, Rss, Sparkles, Upload } from 'lucide-react'
 import { Button, Input, Modal, Select, Switch } from '@/components/ui'
 import { useRssStore } from '@/stores/rssStore'
@@ -145,11 +145,20 @@ const SETTINGS_TABS: { value: SettingsTab; label: string; shortLabel: string; ic
 export function SettingsModal({
   open,
   onOpenChange,
+  target,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  target?: 'briefing'
 }) {
-  const [tab, setTab] = useState<SettingsTab>('general')
+  const [tab, setTab] = useState<SettingsTab>(target ? 'ia' : 'general')
+  const briefingProvider = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!open || target !== 'briefing') return
+    setTab('ia')
+    const frame = requestAnimationFrame(() => briefingProvider.current?.focus())
+    return () => cancelAnimationFrame(frame)
+  }, [open, target])
   const rssSettings = useRssStore((state) => state.settings)
   const updateRssSettings = useRssStore((state) => state.updateSettings)
   const aiSettings = useSettingsStore()
@@ -674,6 +683,7 @@ export function SettingsModal({
             {AI_PROVIDER_SLOTS.map((slot) => (
               <Select
                 key={slot.field}
+                ref={slot.field === 'rssAiProvider' ? briefingProvider : undefined}
                 size="sm"
                 label={slot.label}
                 value={aiSettings[slot.field] ?? ''}

@@ -23,6 +23,15 @@ initInstallCapture()
  * On recharge plutôt que d'afficher une vue morte.
  */
 window.addEventListener('vite:preloadError', (event) => {
+  if (!navigator.onLine) return
+  try {
+    const key = 'veille-last-chunk-reload'
+    if (Date.now() - Number(sessionStorage.getItem(key)) < 30_000) return
+    sessionStorage.setItem(key, String(Date.now()))
+  } catch {
+    // Sans stockage de session, laisser la frontière d'erreur proposer le rechargement.
+    return
+  }
   event.preventDefault()
   window.location.reload()
 })

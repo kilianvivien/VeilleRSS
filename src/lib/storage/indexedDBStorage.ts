@@ -196,12 +196,13 @@ function writeCollection(
  * Au premier chargement, l'ancienne chaîne est convertie puis supprimée ; elle
  * n'est supprimée qu'une fois la nouvelle écriture validée.
  */
-export function createRecordStorage<T extends RecordState>(name: string): PersistStorage<T> {
+export function createRecordStorage<T extends RecordState>(name: string): PersistStorage<T> & { confirmWrite: () => Promise<void> } {
   let dbPromise: Promise<IDBDatabase | null> | null = null
   /** Mémoire de secours si IndexedDB est indisponible (mode privé, quota…). */
   let memoryFallback: StorageValue<T> | null = null
   let written: WrittenSnapshot | null = null
   let writeQueue: Promise<void> = Promise.resolve()
+  let latestWrite: Promise<boolean> | undefined
   /**
    * Faux tant que la première lecture n'est pas terminée. Une écriture émise
    * avant porte l'état initial, vide : comparée au contenu lu, elle effacerait
@@ -218,17 +219,18 @@ export function createRecordStorage<T extends RecordState>(name: string): Persis
     return { version: value.version, feedOrder: feeds.map((feed) => feed.id), state }
   }
 
-  const write = async (key: string, value: StorageValue<T>): Promise<void> => {
+  const write = async (key: string, value: StorageValue<T>): Promise<boolean> => {
     const db = await getDb()
     if (!db) {
       memoryFallback = value
-      return
+      return false
     }
 
     const { feeds, items } = value.state
     const meta = toMeta(value)
     const metaJson = JSON.stringify(meta)
     const previous = written
+    if (previous?.feedsRef === feeds && previous.itemsRef === items && previous.metaJson === metaJson) return true
 
     try {
       const transaction = db.transaction(RECORD_STORES, 'readwrite')
@@ -254,6 +256,7 @@ export function createRecordStorage<T extends RecordState>(name: string): Persis
         itemsRef: items,
         metaJson,
       }
+      return true
     } catch (error) {
       // L'état de la base est incertain : la prochaine écriture repart de zéro.
       written = null
@@ -324,13 +327,19 @@ export function createRecordStorage<T extends RecordState>(name: string): Persis
 
     setItem: (key, value) => {
       if (!hydrated) return
-      writeQueue = writeQueue
+      latestWrite = writeQueue
         .then(() => write(key, value))
         .catch((error) => {
           logger.warn(`Écriture impossible pour « ${name} ».`, error)
           memoryFallback = value
+          return false
         })
+      writeQueue = latestWrite.then(() => undefined)
       return writeQueue
+    },
+
+    confirmWrite: async () => {
+      if (!await latestWrite) throw new Error('Le stockage hors connexion est indisponible ou plein.')
     },
 
     removeItem: async (key) => {

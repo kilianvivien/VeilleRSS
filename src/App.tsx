@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { Analytics } from '@vercel/analytics/react'
 import { RssFeeds } from '@/views/RssFeeds'
 import { useSettingsStore } from '@/stores/settingsStore'
@@ -16,6 +16,7 @@ export default function App() {
   const trendPalette = useSettingsStore((state) => state.trendPalette) ?? 'classic'
   const onboardingCompleted = useSettingsStore((state) => state.onboardingCompleted)
   const updateSettings = useSettingsStore((state) => state.updateSettings)
+  const [startAction, setStartAction] = useState<'catalog' | 'url'>()
   useRssRefreshScheduler()
 
   // Le thème est appliqué via la classe `.dark` (cf. index.css et le script
@@ -51,39 +52,22 @@ export default function App() {
     }
   }, [trendPalette])
 
-  /**
-   * Préchauffage des vues paresseuses quand le navigateur est au repos.
-   *
-   * Le service worker ne précache que le graphe statique de l'entrée : sans
-   * cela, un utilisateur qui n'a jamais ouvert le briefing se retrouverait
-   * avec un volet cassé une fois hors connexion. Les chunks passent par le
-   * cache d'exécution du SW au vol, aucun protocole supplémentaire nécessaire.
-   */
-  useEffect(() => {
-    const warmLazyViews = () => {
-      void import('@/components/rss/TrendBriefingPanel')
-      void import('@/components/rss/FeedCatalogModal')
-      void import('@/components/settings/SettingsModal')
-    }
-
-    if (typeof window.requestIdleCallback === 'function') {
-      const idleHandle = window.requestIdleCallback(warmLazyViews, { timeout: 8000 })
-      return () => window.cancelIdleCallback(idleHandle)
-    }
-    const timeoutHandle = window.setTimeout(warmLazyViews, 4000)
-    return () => window.clearTimeout(timeoutHandle)
-  }, [])
-
   return (
     <div className="h-full min-h-0 bg-[var(--bg-primary)]">
-      <RssFeeds />
+      <RssFeeds startAction={startAction} />
       {/* Le tutoriel garde le premier lancement pour lui : deux sollicitations
           superposées, c'est une de trop. */}
       {onboardingCompleted ? (
         <PwaPrompts />
       ) : (
         <Suspense fallback={null}>
-          <OnboardingTour onFinish={() => updateSettings({ onboardingCompleted: true })} />
+          <OnboardingTour
+            onFinish={() => updateSettings({ onboardingCompleted: true })}
+            onAddSources={(action) => {
+              updateSettings({ onboardingCompleted: true })
+              setStartAction(action)
+            }}
+          />
         </Suspense>
       )}
       <Analytics />

@@ -122,9 +122,9 @@ describe('selected trend summary wiring', () => {
     useRssStore.setState({ feeds: [], items: [], selectedItemIds: [] })
   })
 
-  it('switches the top card to the clicked topic, updates the window, and restores the global view', () => {
+  it('switches the top card to the clicked topic, updates the window, and restores the global view', async () => {
     render(<RssFeeds />)
-    expect(screen.getByRole('region', { name: 'Volume de publication' })).toHaveTextContent('5')
+    expect(await screen.findByRole('region', { name: 'Volume de publication' })).toHaveTextContent('5')
     fireEvent.click(screen.getByRole('button', { name: /^Ankara :/ }))
     const card = screen.getByRole('region', { name: 'Détail du sujet : Ankara' })
     expect(within(card).getByText('Articles').nextElementSibling).toHaveTextContent('2')
@@ -354,6 +354,19 @@ describe('RssFeeds mobile composition', () => {
 
     const reached = useRssStore.getState().items.find((item) => item.id === 'item-1')
     expect(reached?.readAt).toEqual(expect.any(Number))
+  })
+
+  it('keeps the unread reading queue as opening each article marks it read', () => {
+    render(<RssFeeds />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Non lus' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Ouvrir Synthetic article 0' }))
+    expect(screen.getByTestId('reader-position')).toHaveTextContent('1/10')
+    fireEvent.click(screen.getByRole('button', { name: 'reader-next' }))
+    expect(screen.getByTestId('reader-position')).toHaveTextContent('2/10')
+    expect(screen.getByTestId('reader-title')).toHaveTextContent('Synthetic article 1')
+    fireEvent.click(screen.getByRole('button', { name: 'reader-prev' }))
+    expect(screen.getByTestId('reader-title')).toHaveTextContent('Synthetic article 0')
   })
 
   it('stops at the last article of the list', () => {

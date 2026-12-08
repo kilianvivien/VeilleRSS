@@ -1,4 +1,4 @@
-import type { RssFeed, RssItem, RssItemTranslation, RssSettings, RssWatchedKeyword } from '@/types/rss'
+import type { RssFeed, RssItem, RssItemTranslation, RssSavedSearch, RssSettings, RssWatchedKeyword } from '@/types/rss'
 import {
   ACCENT_COLORS,
   CONSTELLATION_STYLES,
@@ -158,6 +158,13 @@ function parseItem(value: unknown): RssItem | null {
 
   const link = asString(value.link) ?? ''
   const summary = asString(value.summary) ?? ''
+  const offline = isObject(value.offlineArticle) ? value.offlineArticle : null
+  const offlineImage = offline && isObject(offline.image) ? offline.image : null
+  const dataUrl = asString(offlineImage?.dataUrl)
+  const image = dataUrl && dataUrl.length <= 270_000 && /^data:image\/(?:png|jpeg|webp|gif|avif);base64,[A-Za-z0-9+/=]+$/.test(dataUrl)
+    ? { dataUrl, alt: asString(offlineImage?.alt)?.slice(0, 250) ?? '' }
+    : undefined
+  const paragraphs = asStringArray(offline?.paragraphs).join('\n\n').slice(0, 60_000).split('\n\n').filter(Boolean)
   return {
     id,
     feedId,
@@ -176,6 +183,7 @@ function parseItem(value: unknown): RssItem | null {
     importedAt: asTimestamp(value.importedAt),
     fetchedAt: asTimestamp(value.fetchedAt) ?? publishedAt,
     translation: parseTranslation(value.translation),
+    ...(offline && { offlineArticle: { paragraphs, fullText: offline.fullText === true && paragraphs.length > 0, image } }),
   }
 }
 
@@ -206,6 +214,31 @@ function parseRssSettings(value: unknown): RssSettings {
   const watchedKeywords = parseWatchedKeywords(source.watchedKeywords)
   settings.watchedKeywords = watchedKeywords
   settings.savedKeywordSearches = watchedKeywords.map((keyword) => keyword.term)
+  const namedRecords = (value: unknown) => Array.isArray(value) ? value.flatMap((entry) => {
+    if (!isObject(entry)) return []
+    const id = asString(entry.id)
+    const name = asString(entry.name)?.trim().slice(0, 80)
+    return id && name ? [{ entry, id, name }] : []
+  }) : []
+  settings.sourceGroups = namedRecords(source.sourceGroups).map(({ entry, id, name }) => ({
+    id, name, feedIds: [...new Set(asStringArray(entry.feedIds))],
+  }))
+  settings.readingPacks = namedRecords(source.readingPacks).map(({ entry, id, name }) => ({
+    id, name, itemIds: [...new Set(asStringArray(entry.itemIds))].slice(0, 100),
+  }))
+  settings.savedSearches = namedRecords(source.savedSearches).map(({ entry, id, name }): RssSavedSearch => {
+    const scope = isObject(entry.source) ? entry.source : null
+    const term = isObject(entry.term) ? entry.term : null
+    return {
+      id, name, query: asString(entry.query) ?? '',
+      view: entry.view === 'unread' || entry.view === 'saved' ? entry.view : 'all',
+      source: scope && typeof scope.value === 'string' &&
+        (scope.kind === 'feed' || scope.kind === 'group' || scope.kind === 'category')
+        ? { kind: scope.kind, value: scope.value } : null,
+      term: term && typeof term.key === 'string' && typeof term.label === 'string'
+        ? { key: term.key, label: term.label, kind: term.kind === 'keyword' ? 'keyword' : undefined } : null,
+    }
+  })
   // L'autorisation de notifier appartient au navigateur, pas à la sauvegarde.
   settings.keywordNotificationsEnabled =
     source.keywordNotificationsEnabled === true &&
