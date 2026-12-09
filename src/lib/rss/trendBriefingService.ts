@@ -3,7 +3,7 @@ import { createRequestControlContext } from '@/lib/ai/requestControl'
 import { getLocalAiTimeoutMs } from '@/lib/ai/localAiTimeout'
 import { createLogger } from '@/lib/utils/logger'
 import type { AiProvider, Settings } from '@/types/settings'
-import type { RssBriefingStats, RssFeed, RssItem } from '@/types/rss'
+import type { RssBriefingCitations, RssBriefingStats, RssFeed, RssItem } from '@/types/rss'
 import { matchesKeyword } from './textAnalysis'
 import type { TrendReport } from './trendAnalysis'
 
@@ -56,7 +56,9 @@ Règles impératives :
 - n'ajoute ni titre, ni conclusion générique, ni recommandation ;
 - n'invente aucune information et n'extrapole jamais au-delà des titres et extraits fournis ; si un détail manque, omets-le ;
 - les articles ont été présélectionnés localement selon les sujets dominants, la richesse des extraits, la récence et la diversité des sources ; ne prétends pas avoir lu les articles complets ;
-- réponds uniquement avec un objet JSON de la forme {"lines":["ligne 1","ligne 2"]} ; chaque chaîne de « lines » doit être rédigée en français, jamais dans la langue des sources.
+- réponds uniquement avec un objet JSON de la forme {"lines":[{"text":"Évolution des sujets","references":[]},{"text":"Un événement rapporté","references":["A1","A2"]}]} ;
+- laisse « references » vide pour la première ligne statistique. Pour chaque ligne factuelle suivante, cite uniquement les références des extraits qui étayent les affirmations. Si aucun extrait ne les étaye, retire la ligne ;
+- rédige chaque « text » en français, jamais dans la langue des sources.
 `
 
 export interface GenerateTrendBriefingInput {
@@ -75,6 +77,7 @@ export interface GenerateTrendBriefingInput {
 
 export interface TrendBriefingResult {
   lines: string[]
+  citations: RssBriefingCitations
   stats: RssBriefingStats
   generatedAt: number
   provider: AiProvider
@@ -83,6 +86,7 @@ export interface TrendBriefingResult {
 export interface BriefingArticle {
   title: string
   source: string
+  url: string
   publishedAt: string | null
   excerpt: string
   categories: string[]
@@ -248,6 +252,7 @@ export function selectBriefingArticles({
   return selected.map((item) => ({
     title: item.title,
     source: feedTitleById.get(item.feedId) ?? item.feedId,
+    url: citationUrl(item.link),
     publishedAt: item.publishedAt ? new Date(item.publishedAt).toISOString() : null,
     excerpt: briefingExcerpt(item),
     categories: item.categories.slice(0, 6),
@@ -256,6 +261,14 @@ export function selectBriefingArticles({
       .filter((term) => term.itemIds.includes(item.id))
       .map((term) => term.label),
   }))
+}
+
+function citationUrl(value: string): string {
+  try {
+    const url = new URL(value)
+    if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) return url.href
+  } catch { /* L'ancien cache peut contenir un lien relatif. */ }
+  return ''
 }
 
 interface BriefingPayload {
@@ -386,6 +399,36 @@ export function parseBriefingLines(rawResponse: string): string[] {
   return lines
 }
 
+function parseCitedBriefing(raw: string, sources: RssBriefingCitations['sources']) {
+  let payload: BriefingPayload
+  try {
+    payload = JSON.parse(stripJsonFence(raw)) as BriefingPayload
+  } catch {
+    throw new Error("La réponse IA n'est pas un briefing JSON valide.")
+  }
+  if (!Array.isArray(payload?.lines) || !payload.lines.length) {
+    throw new Error('La réponse IA ne contient pas de lignes de briefing.')
+  }
+  const lines: string[] = []
+  const byLine: string[][] = []
+  for (const [index, rawLine] of payload.lines.slice(0, MAX_LINES).entries()) {
+    if (!rawLine || typeof rawLine !== 'object') continue
+    const { text, references } = rawLine as { text?: unknown; references?: unknown }
+    if (typeof text !== 'string') continue
+    const line = text.replace(/\s+/g, ' ').trim()
+    if (!line || line.length > MAX_LINE_LENGTH) continue
+    if (!Array.isArray(references) || references.some((ref) => typeof ref !== 'string' || !Object.hasOwn(sources, ref))) continue
+    if (index > 0 && !references.length) continue
+    if (index > 0 && !lines.length) break
+    lines.push(line)
+    byLine.push([...new Set<string>(references)])
+  }
+  if (!lines.length || (Object.keys(sources).length && lines.length < 2)) {
+    throw new Error("L’IA n’a produit aucune synthèse factuelle avec des références valides. Régénérez le briefing.")
+  }
+  return { lines, citations: { byLine, sources } }
+}
+
 const FRENCH_FUNCTION_WORDS = new Set([
   'le', 'la', 'les', 'un', 'une', 'des', 'du', 'de', 'à', 'au', 'aux', 'et', 'en', 'pour',
   'sur', 'par', 'avec', 'dans', 'est', 'sont', 'été', 'ont', 'entre', 'que', 'qui', 'se', 'ce',
@@ -480,12 +523,15 @@ export async function generateTrendBriefing({
 
   const selectedArticles = selectBriefingArticles({
     report: scopedReport,
-    items,
+    items: items.filter((item) => citationUrl(item.link)),
     feeds,
     feedIds,
     matchingIds: scoped?.matchingIds,
     now,
-  })
+  }).map((article, index) => ({ ...article, reference: `A${index + 1}` }))
+  const sources = Object.fromEntries(selectedArticles.map(({ reference, title, source, url }) => (
+    [reference, { title, source, url }]
+  )))
 
   const payload = {
     ...(trimmedTopic ? { sujet: trimmedTopic } : {}),
@@ -508,6 +554,7 @@ export async function generateTrendBriefing({
       methode: 'sujets dominants, richesse des extraits, récence et diversité des sources',
     },
     articlesSelectionnes: selectedArticles.map((article) => ({
+      reference: article.reference,
       titre: article.title,
       source: article.source,
       datePublication: article.publishedAt,
@@ -530,7 +577,8 @@ export async function generateTrendBriefing({
       () => undefined,
       requestControl.signal
     )
-    let lines = parseBriefingLines(response)
+    const cited = parseCitedBriefing(response, sources)
+    let lines = cited.lines
 
     for (
       let attempt = 1;
@@ -554,7 +602,8 @@ export async function generateTrendBriefing({
           () => undefined,
           requestControl.signal
         )
-        lines = parseBriefingLines(rewritten)
+        const translated = parseBriefingLines(rewritten)
+        if (translated.length === lines.length) lines = translated
       } catch (rewriteError) {
         // Une traduction de secours mal formée ne doit jamais supprimer un
         // briefing initial pourtant exploitable. Une seconde tentative reste
@@ -573,6 +622,7 @@ export async function generateTrendBriefing({
 
     return {
       lines,
+      citations: cited.citations,
       stats,
       generatedAt: Date.now(),
       provider,

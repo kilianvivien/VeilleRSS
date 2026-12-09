@@ -7,6 +7,9 @@
  * « Türkiye », « Turkiye » ou « TÜRKİYE » compte une seule fois.
  */
 
+import { foldForMatching } from './foldForMatching.mjs'
+export { foldForMatching }
+
 const FRENCH_STOPWORDS = [
   'alors',
   'apres',
@@ -579,7 +582,6 @@ const NEWSROOM_STOPWORDS = [
   'watch',
 ]
 
-const COMBINING_MARKS = /[\u0300-\u036f]/g
 const TOKEN_SPLIT = /[^\p{L}\p{N}]+/u
 
 /**
@@ -1008,24 +1010,6 @@ export const TREND_STOPWORDS: ReadonlySet<string> = new Set(
     (word) => foldForMatching(word)
   )
 )
-
-/**
- * Réduit un mot à sa forme comparable : minuscules, sans diacritiques, avec les
- * variantes turques du i ramenées à « i » et « ß » à « ss ».
- */
-export function foldForMatching(value: string): string {
-  return value
-    .replace(/İ/g, 'i')
-    .replace(/I/g, 'i')
-    .replace(/ı/g, 'i')
-    .replace(/ß/g, 'ss')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(COMBINING_MARKS, '')
-    .replace(/ø/g, 'o')
-    .replace(/đ/g, 'd')
-    .replace(/ł/g, 'l')
-}
 
 /**
  * Ces mots peuvent préciser un sujet dans une expression (« sosyal medya »,

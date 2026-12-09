@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { RssFeed, RssItem } from '@/types/rss'
 import { defaultRssSettings, useRssStore } from '@/stores/rssStore'
@@ -52,9 +53,12 @@ function resetStores() {
 }
 
 describe('backupService', () => {
-  beforeEach(resetStores)
+  beforeEach(async () => {
+    if (!useRssStore.persist.hasHydrated()) await useRssStore.persist.rehydrate()
+    resetStores()
+  })
 
-  it('exporte puis restaure flux, articles, mots-clés et préférences', () => {
+  it('exporte puis restaure flux, articles, mots-clés et préférences', async () => {
     useRssStore.setState({
       feeds: [feed],
       items: [
@@ -82,7 +86,7 @@ describe('backupService', () => {
       itemCount: 2,
       savedCount: 1,
     })
-    restoreBackup(backup)
+    await restoreBackup(backup)
 
     const rss = useRssStore.getState()
     expect(rss.feeds).toEqual([feed])
@@ -115,7 +119,7 @@ describe('backupService', () => {
     expect(text).not.toMatch(/ApiKey/)
   })
 
-  it('ne laisse pas une sauvegarde modifier les clés ni les adresses de relais', () => {
+  it('ne laisse pas une sauvegarde modifier les clés ni les adresses de relais', async () => {
     useSettingsStore.setState({ geminiApiKey: 'ma-cle', localAiEndpoint: 'http://localhost:1234' })
     const backup = parseBackup(
       JSON.stringify({
@@ -133,7 +137,7 @@ describe('backupService', () => {
       })
     )
     expect(backup.preferences).toEqual({})
-    restoreBackup(backup)
+    await restoreBackup(backup)
     expect(useSettingsStore.getState().geminiApiKey).toBe('ma-cle')
     expect(useSettingsStore.getState().localAiEndpoint).toBe('http://localhost:1234')
   })

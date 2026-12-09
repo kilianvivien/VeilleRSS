@@ -1,6 +1,8 @@
 import type { PersistStorage, StorageValue } from 'zustand/middleware'
 
 import { createLogger } from '@/lib/utils/logger'
+import { KEYWORD_ALERT_LIMIT } from '@/lib/rss/keywordAlerts'
+import type { RssKeywordAlert } from '@/types/rss'
 
 const logger = createLogger('storage:idb')
 
@@ -45,6 +47,7 @@ interface WrittenSnapshot {
   feedsRef: Identified[]
   itemsRef: Identified[]
   metaJson: string
+  meta: MetaRecord
 }
 
 function runRequest<T>(request: IDBRequest<T>): Promise<T> {
@@ -154,34 +157,91 @@ function indexById(records: Identified[]): Map<string, Identified> {
 }
 
 /** Écrit les ajouts et modifications, supprime les disparus. Rend vrai s'il y a eu une écriture. */
-function writeCollection(
+function changedFields(
+  previous: Record<string, unknown>, next: Record<string, unknown>,
+  current: Record<string, unknown>, equal: (a: unknown, b: unknown) => boolean = Object.is
+): Record<string, unknown> {
+  const merged = { ...current }
+  for (const key of new Set([...Object.keys(previous), ...Object.keys(next)])) {
+    if (equal(previous[key], next[key])) continue
+    if (Object.hasOwn(next, key)) merged[key] = next[key]
+    else delete merged[key]
+  }
+  return merged
+}
+
+function sameJson(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
+function mergeMeta(previous: MetaRecord, next: MetaRecord, current: MetaRecord): MetaRecord {
+  const state = changedFields(previous.state, next.state, current.state, sameJson)
+  const before = previous.state.settings
+  const after = next.state.settings
+  const saved = current.state.settings
+  if (before && after && saved) {
+    state.settings = changedFields(before as Record<string, unknown>, after as Record<string, unknown>,
+      saved as Record<string, unknown>, sameJson)
+  }
+  if (Array.isArray(next.state.keywordAlerts) && Array.isArray(current.state.keywordAlerts)) {
+    const oldAlerts = new Map((previous.state.keywordAlerts as RssKeywordAlert[] | undefined ?? []).map((alert) => [alert.id, alert]))
+    const alerts = new Map((current.state.keywordAlerts as RssKeywordAlert[]).map((alert) => [alert.id, alert]))
+    for (const alert of next.state.keywordAlerts as RssKeywordAlert[]) {
+      const before = oldAlerts.get(alert.id)
+      const existing = alerts.get(alert.id)
+      if (!existing) {
+        if (!before) alerts.set(alert.id, alert)
+      } else if (before?.seenAt !== alert.seenAt && alert.seenAt) {
+        alerts.set(alert.id, { ...existing, seenAt: alert.seenAt })
+      }
+    }
+    state.keywordAlerts = [...alerts.values()].sort((a, b) => b.detectedAt - a.detectedAt).slice(0, KEYWORD_ALERT_LIMIT)
+  }
+  const oldIds = new Set(previous.feedOrder)
+  const nextIds = new Set(next.feedOrder)
+  const currentIds = new Set(current.feedOrder)
+  const feedOrder = sameJson(previous.feedOrder, next.feedOrder) ? current.feedOrder : [
+    ...next.feedOrder.filter((id) => !oldIds.has(id) || currentIds.has(id)),
+    ...current.feedOrder.filter((id) => !oldIds.has(id) && !nextIds.has(id)),
+  ]
+  return { version: next.version, feedOrder, state }
+}
+
+async function writeCollection(
   store: IDBObjectStore,
   next: Identified[],
   previous: { records: Map<string, Identified>; ref: Identified[] } | null
-): boolean {
+): Promise<void> {
   if (!previous) {
-    store.clear()
     for (const record of next) store.put(record)
-    return true
+    return
   }
-  if (previous.ref === next) return false
+  if (previous.ref === next) return
 
-  let changed = false
+  const pending: Promise<void>[] = []
   const seen = new Set<string>()
   for (const record of next) {
     seen.add(record.id)
-    if (previous.records.get(record.id) !== record) {
+    const before = previous.records.get(record.id)
+    if (!before) {
       store.put(record)
-      changed = true
+    } else if (before !== record) {
+      pending.push(runRequest<Identified | undefined>(store.get(record.id)).then((current) => {
+        // Une autre fenêtre peut avoir modifié des champs indépendants ou supprimé l'article.
+        if (!current) return
+        const merged = changedFields(
+          { ...before }, { ...record }, { ...current }
+        )
+        store.put(merged)
+      }))
     }
   }
   for (const id of previous.records.keys()) {
     if (!seen.has(id)) {
       store.delete(id)
-      changed = true
     }
   }
-  return changed
+  await Promise.all(pending)
 }
 
 /**
@@ -196,13 +256,21 @@ function writeCollection(
  * Au premier chargement, l'ancienne chaîne est convertie puis supprimée ; elle
  * n'est supprimée qu'une fois la nouvelle écriture validée.
  */
-export function createRecordStorage<T extends RecordState>(name: string): PersistStorage<T> & { confirmWrite: () => Promise<void> } {
+export function createRecordStorage<T extends RecordState>(name: string): PersistStorage<T> & {
+  confirmWrite: () => Promise<void>
+  replaceItem: (key: string, value: StorageValue<T>) => Promise<void>
+  subscribe: (listener: (replace: boolean) => void) => () => void
+} {
   let dbPromise: Promise<IDBDatabase | null> | null = null
   /** Mémoire de secours si IndexedDB est indisponible (mode privé, quota…). */
   let memoryFallback: StorageValue<T> | null = null
   let written: WrittenSnapshot | null = null
   let writeQueue: Promise<void> = Promise.resolve()
   let latestWrite: Promise<boolean> | undefined
+  let writeNumber = 0
+  let externalRevision: string | null = null
+  const listeners = new Set<(replace: boolean) => void>()
+  let channel: BroadcastChannel | undefined
   /**
    * Faux tant que la première lecture n'est pas terminée. Une écriture émise
    * avant porte l'état initial, vide : comparée au contenu lu, elle effacerait
@@ -219,7 +287,7 @@ export function createRecordStorage<T extends RecordState>(name: string): Persis
     return { version: value.version, feedOrder: feeds.map((feed) => feed.id), state }
   }
 
-  const write = async (key: string, value: StorageValue<T>): Promise<boolean> => {
+  const write = async (key: string, value: StorageValue<T>, replace = false): Promise<boolean> => {
     const db = await getDb()
     if (!db) {
       memoryFallback = value
@@ -229,51 +297,75 @@ export function createRecordStorage<T extends RecordState>(name: string): Persis
     const { feeds, items } = value.state
     const meta = toMeta(value)
     const metaJson = JSON.stringify(meta)
-    const previous = written
+    const previous = replace ? null : written
     if (previous?.feedsRef === feeds && previous.itemsRef === items && previous.metaJson === metaJson) return true
 
+    const transaction = db.transaction(RECORD_STORES, 'readwrite')
+    const done = transactionDone(transaction)
+    // Le premier échec peut venir d'une requête ou de la transaction.
+    void done.catch(() => undefined)
+    const metaStore = transaction.objectStore(META_STORE)
+    const keyInDb = storageKey(key)
     try {
-      const transaction = db.transaction(RECORD_STORES, 'readwrite')
-      const done = transactionDone(transaction)
-      writeCollection(
+      const currentMeta = await runRequest<MetaRecord | undefined>(metaStore.get(keyInDb))
+      const revision = await runRequest<string | undefined>(metaStore.get(`${keyInDb}:revision`))
+      if (!replace && (revision ?? null) !== externalRevision) {
+        await done
+        for (const listener of listeners) listener(true)
+        return false
+      }
+      let nextRevision = revision ?? null
+      if (replace) {
+        transaction.objectStore(FEEDS_STORE).clear()
+        transaction.objectStore(ITEMS_STORE).clear()
+        nextRevision = [...crypto.getRandomValues(new Uint32Array(4))].join('-')
+        metaStore.put(nextRevision, `${keyInDb}:revision`)
+      }
+      const feedsWritten = Promise.resolve().then(() => writeCollection(
         transaction.objectStore(FEEDS_STORE),
         feeds,
         previous ? { records: previous.feeds, ref: previous.feedsRef } : null
-      )
-      writeCollection(
+      ))
+      const itemsWritten = Promise.resolve().then(() => writeCollection(
         transaction.objectStore(ITEMS_STORE),
         items,
         previous ? { records: previous.items, ref: previous.itemsRef } : null
-      )
-      if (!previous || previous.metaJson !== metaJson) {
-        transaction.objectStore(META_STORE).put(meta, storageKey(key))
-      }
-      await done
+      ))
+      const metaWritten = Promise.resolve().then(() => {
+        if (!previous || previous.metaJson !== metaJson) {
+          metaStore.put(previous && currentMeta ? mergeMeta(previous.meta, meta, currentMeta) : meta, keyInDb)
+        }
+      })
+      await Promise.all([feedsWritten, itemsWritten, metaWritten, done])
+      externalRevision = nextRevision
       written = {
         feeds: previous?.feedsRef === feeds ? previous.feeds : indexById(feeds),
         items: previous?.itemsRef === items ? previous.items : indexById(items),
         feedsRef: feeds,
         itemsRef: items,
         metaJson,
+        meta,
       }
+      memoryFallback = null
+      channel?.postMessage({ replace })
       return true
     } catch (error) {
-      // L'état de la base est incertain : la prochaine écriture repart de zéro.
-      written = null
+      try { transaction.abort() } catch { /* La transaction a déjà pris fin. */ }
       throw error
     }
   }
 
-  const read = async (db: IDBDatabase, key: string): Promise<StorageValue<T> | null> => {
+  const read = async (db: IDBDatabase, key: string) => {
     const transaction = db.transaction(RECORD_STORES, 'readonly')
-    const [meta, feeds, items] = await Promise.all([
+    const [meta, feeds, items, revision] = await Promise.all([
       runRequest<MetaRecord | undefined>(
         transaction.objectStore(META_STORE).get(storageKey(key))
       ),
       runRequest<Identified[]>(transaction.objectStore(FEEDS_STORE).getAll()),
       runRequest<Identified[]>(transaction.objectStore(ITEMS_STORE).getAll()),
+      runRequest<string | undefined>(transaction.objectStore(META_STORE).get(`${storageKey(key)}:revision`)),
     ])
-    if (!meta) return null
+    if (!meta) return { value: null, revision }
 
     const rank = new Map(meta.feedOrder.map((id, index) => [id, index]))
     const orderedFeeds = [...feeds].sort(
@@ -284,14 +376,7 @@ export function createRecordStorage<T extends RecordState>(name: string): Persis
       version: meta.version,
     } as StorageValue<T>
 
-    written = {
-      feeds: indexById(orderedFeeds),
-      items: indexById(items),
-      feedsRef: orderedFeeds,
-      itemsRef: items,
-      metaJson: JSON.stringify(toMeta(value)),
-    }
-    return value
+    return { value, revision }
   }
 
   return {
@@ -300,10 +385,21 @@ export function createRecordStorage<T extends RecordState>(name: string): Persis
         const db = await getDb()
         if (!db) return memoryFallback
 
-        const stored = await read(db, key)
+        let version: number
+        let loaded: Awaited<ReturnType<typeof read>>
+        do {
+          version = writeNumber
+          await writeQueue
+          loaded = await read(db, key)
+        } while (version !== writeNumber)
+        const { value: stored, revision } = loaded
+        externalRevision = revision ?? null
         if (stored) {
-          // Reliquat d'une conversion interrompue juste avant son nettoyage.
-          void deleteLegacyValue(storageKey(key)).catch(() => undefined)
+          const meta = toMeta(stored)
+          const { feeds, items } = stored.state
+          written = { feeds: indexById(feeds), items: indexById(items),
+            feedsRef: feeds, itemsRef: items, metaJson: JSON.stringify(meta), meta }
+          if (!hydrated) void deleteLegacyValue(storageKey(key)).catch(() => undefined)
           return stored
         }
 
@@ -327,6 +423,7 @@ export function createRecordStorage<T extends RecordState>(name: string): Persis
 
     setItem: (key, value) => {
       if (!hydrated) return
+      writeNumber++
       latestWrite = writeQueue
         .then(() => write(key, value))
         .catch((error) => {
@@ -342,6 +439,30 @@ export function createRecordStorage<T extends RecordState>(name: string): Persis
       if (!await latestWrite) throw new Error('Le stockage hors connexion est indisponible ou plein.')
     },
 
+    replaceItem: async (key, value) => {
+      writeNumber++
+      const replacement = writeQueue.then(() => write(key, value, true))
+      writeQueue = replacement.then(() => undefined, () => undefined)
+      if (!await replacement) throw new Error('Le stockage hors connexion est indisponible ou plein.')
+    },
+
+    subscribe: (listener) => {
+      listeners.add(listener)
+      if (!channel && typeof window !== 'undefined' && typeof window.BroadcastChannel === 'function') {
+        channel = new window.BroadcastChannel(`veille-storage:${name}`)
+        channel.onmessage = ({ data }) => {
+          for (const callback of listeners) callback(data?.replace === true)
+        }
+      }
+      return () => {
+        listeners.delete(listener)
+        if (!listeners.size) {
+          channel?.close()
+          channel = undefined
+        }
+      }
+    },
+
     removeItem: async (key) => {
       memoryFallback = null
       written = null
@@ -352,6 +473,7 @@ export function createRecordStorage<T extends RecordState>(name: string): Persis
         transaction.objectStore(FEEDS_STORE).clear()
         transaction.objectStore(ITEMS_STORE).clear()
         transaction.objectStore(META_STORE).delete(storageKey(key))
+        transaction.objectStore(META_STORE).delete(`${storageKey(key)}:revision`)
         await transactionDone(transaction)
         await deleteLegacyValue(storageKey(key))
       } catch (error) {

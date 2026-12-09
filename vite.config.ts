@@ -4,28 +4,7 @@ import react from '@vitejs/plugin-react'
 import path from 'path'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-
-const PRIVATE_HOST_PATTERNS = [
-  /^localhost$/i,
-  /^127\./,
-  /^10\./,
-  /^0\./,
-  /^169\.254\./,
-  /^192\.168\./,
-  /^172\.(1[6-9]|2\d|3[0-1])\./,
-  /^\[?::1\]?$/i,
-]
-
-function validateProxyUrl(value: string): URL {
-  const url = new URL(value)
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    throw new Error('Unsupported protocol')
-  }
-  if (PRIVATE_HOST_PATTERNS.some((pattern) => pattern.test(url.hostname))) {
-    throw new Error('Private hosts are not allowed')
-  }
-  return url
-}
+import { GET as getRssFeed } from './api/rss-proxy.ts'
 
 type ProxyRequest = { url?: string }
 type ProxyResponse = {
@@ -36,36 +15,10 @@ type ProxyResponse = {
 async function handleRssProxy(req: ProxyRequest, res: ProxyResponse) {
   try {
     const requestUrl = new URL(req.url ?? '', 'http://localhost')
-    const target = requestUrl.searchParams.get('url')
-    if (!target) {
-      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' })
-      res.end('Missing url')
-      return
-    }
-
-    const feedUrl = validateProxyUrl(target)
-    const response = await fetch(feedUrl, {
-      headers: {
-        Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
-        'Accept-Language': 'tr,fr;q=0.9,en;q=0.8,*;q=0.5',
-        // Même agent que DiploRevue : certains éditeurs du catalogue
-        // (Anadolu Ajansı) répondent 403 à un agent inconnu.
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 DiploRevue/2.0 (+RSS reader)',
-      },
-    })
-
-    if (!response.ok) {
-      res.writeHead(response.status, { 'Content-Type': 'text/plain; charset=utf-8' })
-      res.end(`Feed responded with ${response.status}`)
-      return
-    }
-
-    res.writeHead(200, {
-      'Content-Type': response.headers.get('content-type') ?? 'application/xml; charset=utf-8',
-      'Cache-Control': 'no-store',
-    })
-    res.end(await response.text())
+    const response = await getRssFeed(new Request(requestUrl))
+    const body = await response.text()
+    res.writeHead(response.status, { ...Object.fromEntries(response.headers), 'cache-control': 'no-store' })
+    res.end(body)
   } catch (error) {
     res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' })
     res.end(error instanceof Error ? error.message : 'RSS proxy failed')
@@ -161,8 +114,11 @@ function serviceWorkerPlugin(): Plugin {
 
       // Disponibles hors connexion sans charger ni évaluer ces vues dans la page au démarrage.
       const offlineViews = new Set<string>()
-      const offlineViewNames = new Set(['ConstellationView', 'TrendBriefingPanel', 'FeedCatalogModal', 'SettingsModal', 'OnboardingTour', 'offlineReading'])
+      const offlineViewNames = new Set(['ConstellationView', 'TrendBriefingPanel', 'FeedCatalogModal', 'SettingsModal', 'OnboardingTour', 'KeywordPushControls', 'offlineReading'])
       for (const file of Object.values(bundle)) {
+        if (file.type === 'asset' && /^assets\/trend\.worker-.*\.js$/.test(file.fileName)) {
+          offlineViews.add(`/${file.fileName}`)
+        }
         if (file.type !== 'chunk' || !offlineViewNames.has(file.name)) continue
         offlineViews.add(`/${file.fileName}`)
         walk(file.fileName, offlineViews)

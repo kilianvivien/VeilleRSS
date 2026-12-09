@@ -1,11 +1,19 @@
 import { validateRssFeedUrl } from './rssUrlValidation'
 import { parseRssFeed } from './rssParser'
+import { FeedReadError, feedIssueForStatus } from './feedError'
+import type { ParsedRssFeed } from '@/types/rss'
 
 const REQUEST_TIMEOUT_MS = 15000
 const DIRECT_RETRY_MS = 60 * 60_000
 const DIRECT_FAILURES_KEY = 'veille-rss-direct-failures-v1'
 const MAX_DIRECT_FAILURES = 200
-const inFlightFetches = new Map<string, Promise<string>>()
+const FEED_ACCEPT = 'application/rss+xml, application/atom+xml, application/feed+json, application/xml, text/xml;q=0.9, */*;q=0.8'
+interface FeedDocument {
+  body: string
+  url: string
+  parsed?: ParsedRssFeed
+}
+const inFlightFetches = new Map<string, Promise<FeedDocument>>()
 
 /** Middleware Vite, disponible uniquement pendant `npm run dev`. */
 const DEV_PROXY_PATH = '/__rss-proxy'
@@ -20,6 +28,10 @@ const PROD_PROXY_PATH = '/api/rss-proxy'
  * éviter de refaire une tentative inutile à chaque rafraîchissement.
  */
 export async function fetchRssFeedXml(url: string): Promise<string> {
+  return (await fetchRssFeedDocument(url)).body
+}
+
+export async function fetchRssFeedDocument(url: string): Promise<FeedDocument> {
   const validation = validateRssFeedUrl(url, { allowHttp: true })
   if (!validation.ok) {
     throw new Error(validation.error)
@@ -35,19 +47,19 @@ export async function fetchRssFeedXml(url: string): Promise<string> {
   return task
 }
 
-async function fetchValidatedFeedXml(url: string): Promise<string> {
-  const proxyPath = isLocalDevBrowser() ? DEV_PROXY_PATH : PROD_PROXY_PATH
+async function fetchValidatedFeedXml(url: string): Promise<FeedDocument> {
+  const proxyPath = import.meta.env.DEV ? DEV_PROXY_PATH : PROD_PROXY_PATH
 
-  const body = await fetchWithFallback(proxyPath, url)
+  const document = await fetchWithFallback(proxyPath, url)
 
   // L'adresse pointait une page et non un flux : cas courant quand on colle
   // l'accueil d'un site, et cas NORMAL pour la cible de partage du manifeste
   // (on partage un article, jamais une URL de flux). On tente l'autodécouverte
   // plutôt que de renvoyer une erreur de parsing incompréhensible.
-  if (looksLikeHtml(body)) {
-    const discovered = discoverFeedUrlInHtml(body, url)
+  if (looksLikeHtml(document.body)) {
+    const discovered = discoverFeedUrlInHtml(document.body, document.url)
     if (!discovered) {
-      throw new Error(
+      throw new FeedReadError('unsupported',
         "Cette adresse renvoie une page web, pas un flux RSS, et aucun flux n'y est déclaré."
       )
     }
@@ -57,31 +69,33 @@ async function fetchValidatedFeedXml(url: string): Promise<string> {
     return fetchWithFallback(proxyPath, discoveredValidation.url)
   }
 
-  return body
+  return document
 }
 
-async function fetchWithFallback(proxyPath: string, url: string): Promise<string> {
+async function fetchWithFallback(proxyPath: string, url: string): Promise<FeedDocument> {
   // Sur une page HTTPS, un flux HTTP serait bloqué comme contenu mixte.
   const canFetchDirect = !(window.location.protocol === 'https:' && new URL(url).protocol === 'http:')
   let directAttempted = false
+  let directError: unknown
   if (canFetchDirect && !recentDirectFailure(url)) {
     directAttempted = true
     try {
-      const body = await fetchDirect(url)
+      const document = await fetchDirect(url)
       // Une réponse HTTP 200 peut dépendre de l'agent utilisateur : certains
       // sites servent une page ou un XML invalide au navigateur, mais un vrai
       // flux au proxy. Dans ce cas, on conserve la route qui fonctionne déjà.
-      if (looksLikeHtml(body)) {
-        if (!discoverFeedUrlInHtml(body, url)) throw new Error('Page sans flux déclaré.')
-      } else {
-        if (parseRssFeed(body, url).items.length === 0) {
-          throw new Error('Flux direct vide.')
+      if (looksLikeHtml(document.body)) {
+        if (!discoverFeedUrlInHtml(document.body, document.url)) {
+          throw new FeedReadError('unsupported', 'Page web sans flux déclaré.')
         }
+      } else {
+        document.parsed = parseRssFeed(document.body, document.url)
+        if (!document.parsed.items.length) throw new FeedReadError('empty', 'Le flux répond sans article.')
       }
       forgetDirectFailure(url)
-      return body
-    } catch {
-      /* Le proxy peut répondre avec une variante exploitable du flux. */
+      return document
+    } catch (error) {
+      directError = error
     }
   }
 
@@ -95,14 +109,17 @@ async function fetchWithFallback(proxyPath: string, url: string): Promise<string
     // second téléchargement identique.
     if (canFetchDirect && !directAttempted) {
       try {
-        const body = await fetchDirect(url)
+        const document = await fetchDirect(url)
         forgetDirectFailure(url)
-        return body
+        return document
       } catch {
         /* Le message du proxy est généralement le plus utile. */
       }
     }
-    throw new Error(describeProxyFailure(proxyError))
+    if (directError instanceof FeedReadError && directError.issue !== 'temporary' &&
+        (!(proxyError instanceof FeedReadError) || proxyError.issue === 'temporary')) throw directError
+    if (proxyError instanceof FeedReadError) throw proxyError
+    throw new FeedReadError('temporary', describeProxyFailure(proxyError))
   }
 }
 
@@ -181,7 +198,8 @@ function discoverFeedUrlInHtml(html: string, pageUrl: string): string | null {
 
   try {
     // Les sites déclarent très souvent un chemin relatif (`/feed`).
-    return new URL(href, pageUrl).toString()
+    const base = document.querySelector('base[href]')?.getAttribute('href')
+    return new URL(href, base ? new URL(base, pageUrl) : pageUrl).toString()
   } catch {
     return null
   }
@@ -195,15 +213,7 @@ function describeProxyFailure(error: unknown): string {
   return detail
 }
 
-function isLocalDevBrowser(): boolean {
-  if (typeof window === 'undefined') return false
-  return (
-    import.meta.env.DEV &&
-    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-  )
-}
-
-async function fetchViaProxy(proxyPath: string, url: string): Promise<string> {
+async function fetchViaProxy(proxyPath: string, url: string): Promise<FeedDocument> {
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
 
@@ -211,18 +221,19 @@ async function fetchViaProxy(proxyPath: string, url: string): Promise<string> {
     const response = await fetch(`${proxyPath}?url=${encodeURIComponent(url)}`, {
       method: 'GET',
       signal: controller.signal,
-      headers: { Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8' },
+      headers: { Accept: FEED_ACCEPT },
     })
 
     if (!response.ok) {
       const message = await response.text().catch(() => '')
-      throw new Error(message.trim() || `Le proxy RSS a repondu avec le statut ${response.status}.`)
+      const status = Number(response.headers.get('X-Veille-Upstream-Status')) || response.status
+      throw new FeedReadError(feedIssueForStatus(status), message.trim() || `Le proxy RSS a répondu avec le statut ${status}.`)
     }
 
-    return await response.text()
+    return { body: await response.text(), url: response.headers.get('X-Veille-Feed-Url') || url }
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
-      throw new Error('Le flux RSS n’a pas repondu dans le delai imparti.')
+      throw new FeedReadError('temporary', 'Le flux RSS n’a pas répondu dans le délai imparti.')
     }
     throw error
   } finally {
@@ -230,7 +241,7 @@ async function fetchViaProxy(proxyPath: string, url: string): Promise<string> {
   }
 }
 
-async function fetchDirect(url: string): Promise<string> {
+async function fetchDirect(url: string): Promise<FeedDocument> {
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
 
@@ -239,14 +250,14 @@ async function fetchDirect(url: string): Promise<string> {
       method: 'GET',
       cache: 'no-cache',
       signal: controller.signal,
-      headers: { Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8' },
+      headers: { Accept: FEED_ACCEPT },
     })
 
     if (!response.ok) {
-      throw new Error(`Le flux a repondu avec le statut ${response.status}.`)
+      throw new FeedReadError(feedIssueForStatus(response.status), `Le flux a répondu avec le statut ${response.status}.`)
     }
 
-    return await response.text()
+    return { body: await response.text(), url: response.url || url }
   } finally {
     window.clearTimeout(timeout)
   }

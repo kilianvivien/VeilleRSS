@@ -12,6 +12,7 @@ import {
 import * as Dialog from '@radix-ui/react-dialog'
 import {
   ArrowUp,
+  Bell,
   BookmarkPlus,
   Check,
   CheckCheck,
@@ -42,6 +43,8 @@ import { TrendFocusCard } from '@/components/rss/TrendFocusCard'
 import { AppNavRail, ArticlesIcon, ConstellationIcon } from '@/components/rss/AppNavRail'
 import { AppIcon } from '@/components/rss/AppIcon'
 import { AddSourcesButton } from '@/components/rss/AddSourcesButton'
+import { SourceHealthModal } from '@/components/rss/SourceHealthModal'
+import { KeywordInbox } from '@/components/rss/KeywordInbox'
 import { ReadingLibrary, type LibrarySection } from '@/components/rss/ReadingLibrary'
 import { TREND_TONE_COLOR, formatTrendDelta, trendTone } from '@/components/rss/trendTone'
 import { SearchBar } from '@/components/search'
@@ -60,12 +63,12 @@ import { cn } from '@/lib/utils/cn'
 import { validateRssFeedUrl } from '@/lib/rss/rssUrlValidation'
 import { exportFeedsToOpml, parseOpml } from '@/lib/rss/opml'
 import {
-  computeTrends,
   filterItemsByKeyword,
   filterItemsByTerm,
   TREND_WINDOW_OPTIONS,
   type TrendFocusSelection,
 } from '@/lib/rss/trendAnalysis'
+import { useTrendReport } from '@/lib/hooks/useTrendReport'
 import { REFRESH_INTERVAL_OPTIONS, REFRESH_OFF } from '@/lib/rss/refreshIntervals'
 import { applyStoredTrendSelection } from '@/lib/rss/trendSelection'
 import { foldForMatching } from '@/lib/rss/textAnalysis'
@@ -326,6 +329,12 @@ export function RssFeeds({ startAction }: { startAction?: 'catalog' | 'url' } = 
   const isWideDesktop = useMediaQuery('(min-width: 1280px)')
   const isOnline = useOnlineStatus()
   const [isSourcesOpen, setIsSourcesOpen] = useState(false)
+  const [showSourceHealth, setShowSourceHealth] = useState(false)
+  const [showKeywordInbox, setShowKeywordInbox] = useState(false)
+  const [catchupRequested, setCatchupRequested] = useState(false)
+  const keywordAlerts = useRssStore((state) => state.keywordAlerts)
+  const markKeywordAlertsSeen = useRssStore((state) => state.markKeywordAlertsSeen)
+  const unseenAlerts = keywordAlerts.filter(({ seenAt }) => !seenAt).length
 
   /**
    * Raccourcis d'application et cible de partage (cf. manifeste).
@@ -334,7 +343,10 @@ export function RssFeeds({ startAction }: { startAction?: 'catalog' | 'url' } = 
   useEffect(() => {
     const intent = readLaunchIntent()
 
-    if (intent.view === 'trends' || intent.view === 'briefing') {
+    if (intent.view === 'alerts') {
+      setShowKeywordInbox(true)
+      setCatchupRequested(true)
+    } else if (intent.view === 'trends' || intent.view === 'briefing') {
       setRightPane(intent.view)
     } else if (intent.view) {
       setSmartView(intent.view)
@@ -355,6 +367,11 @@ export function RssFeeds({ startAction }: { startAction?: 'catalog' | 'url' } = 
   useEffect(() => {
     const onServiceWorkerMessage = (event: MessageEvent) => {
       const data = event.data as { type?: string; term?: string } | null
+      if (data?.type === 'KEYWORD_PUSH_CLICK') {
+        setShowKeywordInbox(true)
+        setCatchupRequested(true)
+        return
+      }
       if (data?.type !== 'NOTIFICATION_CLICK' || !data.term) return
       setActiveTerm({ key: foldForMatching(data.term), label: data.term, kind: 'keyword' })
       setQuery('')
@@ -365,6 +382,19 @@ export function RssFeeds({ startAction }: { startAction?: 'catalog' | 'url' } = 
     navigator.serviceWorker?.addEventListener('message', onServiceWorkerMessage)
     return () => navigator.serviceWorker?.removeEventListener('message', onServiceWorkerMessage)
   }, [])
+
+  useEffect(() => {
+    if (!catchupRequested || !isOnline) return
+    const refresh = () => {
+      setCatchupRequested(false)
+      void refreshAllFeeds()
+    }
+    if (useRssStore.persist.hasHydrated()) {
+      refresh()
+      return
+    }
+    return useRssStore.persist.onFinishHydration(refresh)
+  }, [catchupRequested, isOnline, refreshAllFeeds])
 
   useEffect(() => {
     if (isWideDesktop) setIsSourcesOpen(false)
@@ -478,9 +508,8 @@ export function RssFeeds({ startAction }: { startAction?: 'catalog' | 'url' } = 
   const visibleItemsRef = useRef(visibleItems)
   useLayoutEffect(() => { visibleItemsRef.current = visibleItems }, [visibleItems])
 
-  const trendReport = useMemo(
-    () =>
-      computeTrends({
+  const trendRequest = useMemo(
+    () => ({
         items: deferredTrendItems,
         windowHours: trendWindowHours,
         watchedKeywords,
@@ -489,6 +518,7 @@ export function RssFeeds({ startAction }: { startAction?: 'catalog' | 'url' } = 
       }),
     [sourceIds, activeTerm, deferredTrendItems, trendWindowHours, watchedKeywords]
   )
+  const { report: trendReport, pending: trendsPending } = useTrendReport(trendRequest, trendWindowHours)
 
   // Le tri IA est rejoué sur chaque rapport recalculé : il survit donc à
   // l’arrivée de nouveaux articles, à un changement de fenêtre et à toute
@@ -527,7 +557,7 @@ export function RssFeeds({ startAction }: { startAction?: 'catalog' | 'url' } = 
   useEffect(() => setTrendRefinementError(null), [trendReport])
 
   const handleRefineTrends = useCallback(async () => {
-    if (!trendProviderReady || isRefiningTrends) return
+    if (!trendProviderReady || isRefiningTrends || trendsPending) return
 
     trendRefinementAbortRef.current?.abort()
     const controller = new AbortController()
@@ -578,17 +608,18 @@ export function RssFeeds({ startAction }: { startAction?: 'catalog' | 'url' } = 
     trendProviderReady,
     trendReport,
     trendWindowHours,
+    trendsPending,
   ])
 
   // Le briefing a sa propre période : on ne veut pas qu’un réglage de la
   // fenêtre des tendances change la portée d’un briefing déjà rédigé.
   const briefingWindowHours = settings.briefingWindowHours ?? 24
   const briefingTopic = settings.briefingTopic ?? ''
-  const briefingReport = useMemo(
+  const briefingRequest = useMemo(
     () =>
       rightPane !== 'briefing' || (briefingWindowHours === trendWindowHours && !activeTerm)
-        ? trendReport
-        : computeTrends({
+        ? null
+        : ({
             items: deferredTrendItems,
             windowHours: briefingWindowHours,
             watchedKeywords,
@@ -600,11 +631,13 @@ export function RssFeeds({ startAction }: { startAction?: 'catalog' | 'url' } = 
       rightPane,
       briefingWindowHours,
       deferredTrendItems,
-      trendReport,
       trendWindowHours,
       watchedKeywords,
     ]
   )
+  const alternateBriefing = useTrendReport(briefingRequest, briefingWindowHours)
+  const briefingReport = briefingRequest ? alternateBriefing.report : trendReport
+  const briefingPending = (briefingRequest ? alternateBriefing.pending : trendsPending) || deferredTrendItems !== items
 
   const displayedBriefingReport = useMemo(
     () =>
@@ -615,7 +648,7 @@ export function RssFeeds({ startAction }: { startAction?: 'catalog' | 'url' } = 
   )
 
   const handleGenerateBriefing = useCallback(async () => {
-    if (!trendProviderReady || isGeneratingBriefing) return
+    if (!trendProviderReady || isGeneratingBriefing || briefingPending) return
 
     briefingAbortRef.current?.abort()
     const controller = new AbortController()
@@ -639,6 +672,7 @@ export function RssFeeds({ startAction }: { startAction?: 'catalog' | 'url' } = 
 
       setTrendBriefing({
         lines: briefing.lines,
+        citations: briefing.citations,
         stats: briefing.stats,
         windowHours: briefingWindowHours,
         topic: briefingTopic.trim(),
@@ -659,6 +693,7 @@ export function RssFeeds({ startAction }: { startAction?: 'catalog' | 'url' } = 
     aiSettings,
     briefingTopic,
     briefingWindowHours,
+    briefingPending,
     displayedBriefingReport,
     feeds,
     isGeneratingBriefing,
@@ -950,12 +985,19 @@ export function RssFeeds({ startAction }: { startAction?: 'catalog' | 'url' } = 
       setError(validation.error)
       return
     }
+    const urlChanged = validation.url !== editingFeed.url
+    if (urlChanged && feeds.some(({ id, url }) => id !== editingFeed.id && url === validation.url)) {
+      setError('Cette adresse est déjà utilisée par une autre source.')
+      return
+    }
     updateFeed(editingFeed.id, {
       title: editTitle.trim() || new URL(validation.url).hostname,
       url: validation.url,
       category: editCategory.trim() || undefined,
       refreshIntervalMinutes: editRefreshInterval,
+      ...(urlChanged ? { lastFetchedAt: null, lastSuccessAt: null, lastError: null, issue: null, consecutiveFailures: 0 } : {}),
     })
+    if (urlChanged && editingFeed.enabled && isOnline) void refreshFeed(editingFeed.id).catch(() => undefined)
     setEditingFeed(null)
   }
 
@@ -1279,6 +1321,11 @@ export function RssFeeds({ startAction }: { startAction?: 'catalog' | 'url' } = 
         className="flex h-12 w-11 items-center justify-center rounded-xl border border-[var(--border)] text-[var(--text-secondary)]"
         entries={[
           {
+            label: 'État des sources',
+            icon: <Rss className="h-4 w-4" aria-hidden="true" />,
+            onSelect: () => { setIsSourcesOpen(false); setShowSourceHealth(true) },
+          },
+          {
             label: 'Coller l’adresse d’un flux',
             icon: <Link2 className="h-4 w-4" aria-hidden="true" />,
             onSelect: () => {
@@ -1305,7 +1352,7 @@ export function RssFeeds({ startAction }: { startAction?: 'catalog' | 'url' } = 
     if (useRssStore.getState().isRefreshing) return
     await refreshAllFeeds()
     const progress = useRssStore.getState().refreshProgress
-    if (progress?.failed) setNotice(`${progress.failed} flux en échec sur ${progress.total}. Consultez Sources pour les réessayer.`)
+    if (progress?.failed) setNotice(`${progress.failed} flux en échec sur ${progress.total}. Consultez État des sources pour les réessayer.`)
   }, [refreshAllFeeds, setNotice])
 
 
@@ -1659,7 +1706,7 @@ export function RssFeeds({ startAction }: { startAction?: 'catalog' | 'url' } = 
           <button
             type="button"
             onClick={() => void handleRefineTrends()}
-            disabled={!trendProviderReady || isRefiningTrends}
+            disabled={!trendProviderReady || isRefiningTrends || trendsPending}
             title={`Sélection affinée par ${trendRefinementLabel}. Les volumes restent calculés localement. Cliquer pour relancer.`}
             aria-label={`Sélection affinée par ${trendRefinementLabel}. Relancer l’affinage`}
             className="flex h-full items-center gap-1.5 rounded-l-xl pr-2 pl-2.5 font-medium text-[var(--text-primary)] disabled:cursor-not-allowed pointer-fine:enabled:hover:bg-[var(--hover)]"
@@ -1690,7 +1737,7 @@ export function RssFeeds({ startAction }: { startAction?: 'catalog' | 'url' } = 
           size="sm"
           variant="secondary"
           onClick={() => void handleRefineTrends()}
-          disabled={!trendProviderReady || isRefiningTrends}
+          disabled={!trendProviderReady || isRefiningTrends || trendsPending}
           title={trendProviderReady ? `Écarter les termes génériques avec ${trendProviderLabel}` : 'Configurez un fournisseur dans Paramètres → IA'}
           aria-label="Affiner les tendances avec l’IA"
           className="shrink-0"
@@ -1772,6 +1819,7 @@ export function RssFeeds({ startAction }: { startAction?: 'catalog' | 'url' } = 
         topic={briefingTopic}
         onTopicChange={(value) => updateRssSettings({ briefingTopic: value })}
         currentItemCount={briefingReport.itemCount}
+        preparing={briefingPending}
         available={trendProviderReady}
         loading={isGeneratingBriefing}
         providerLabel={trendProviderLabel}
@@ -1935,6 +1983,12 @@ export function RssFeeds({ startAction }: { startAction?: 'catalog' | 'url' } = 
                   : `${totals.unread} non lu${totals.unread > 1 ? 's' : ''} · ${feeds.length} source${feeds.length > 1 ? 's' : ''}`}
             </p>
           </div>
+          <button type="button" onClick={() => setShowKeywordInbox(true)}
+            className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] active:bg-[var(--hover)]"
+            aria-label={unseenAlerts ? `Alertes de veille · ${unseenAlerts} nouvelles` : 'Alertes de veille'}>
+            <Bell className="h-5 w-5" aria-hidden="true" />
+            {unseenAlerts ? <span className="absolute top-2.5 right-2.5 h-2 w-2 rounded-full bg-[var(--accent)]" aria-hidden="true" /> : null}
+          </button>
           <button
             type="button"
             className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] disabled:opacity-40 active:bg-[var(--hover)]"
@@ -1969,6 +2023,9 @@ export function RssFeeds({ startAction }: { startAction?: 'catalog' | 'url' } = 
             isDarkTheme={isDarkTheme}
             onRefresh={() => void handleRefreshAll()}
             onOpenCatalog={() => setShowCatalog(true)}
+            onOpenSourceHealth={() => setShowSourceHealth(true)}
+            onOpenAlerts={() => setShowKeywordInbox(true)}
+            unseenAlerts={unseenAlerts}
             onAddFeedUrl={() => {
               setAddFeedError(null)
               setShowAddFeedModal(true)
@@ -2061,6 +2118,25 @@ export function RssFeeds({ startAction }: { startAction?: 'catalog' | 'url' } = 
               </Dialog.Content>
             </Dialog.Portal>
           </Dialog.Root>
+      ) : null}
+
+      {showKeywordInbox ? (
+        <KeywordInbox alerts={keywordAlerts} feeds={feeds} keywords={settings.watchedKeywords} online={isOnline} refreshing={isRefreshing}
+          onClose={() => setShowKeywordInbox(false)} onRefresh={() => void handleRefreshAll()} onMarkSeen={markKeywordAlertsSeen}
+          onOpen={(alert) => {
+            markKeywordAlertsSeen(alert.id)
+            const item = itemById.get(alert.itemId)
+            if (item) {
+              setShowKeywordInbox(false)
+              handleOpenItem(item)
+            } else if (alert.url) void openExternalUrl(alert.url)
+          }} />
+      ) : null}
+
+      {showSourceHealth ? (
+        <SourceHealthModal feeds={feeds} health={feedHealth} refreshing={refreshingSet} online={isOnline}
+          onClose={() => setShowSourceHealth(false)} onRetry={refreshFeed}
+          onEdit={(feed) => { setShowSourceHealth(false); startEditFeed(feed) }} />
       ) : null}
 
       {librarySection ? (

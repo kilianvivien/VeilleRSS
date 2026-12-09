@@ -1,6 +1,6 @@
 import DOMPurify from 'dompurify'
 import type { RssFeed, RssItem, RssOfflineArticle } from '@/types/rss'
-import { fetchRssFeedXml } from './rssFetchService'
+import { fetchRssFeedDocument } from './rssFetchService'
 import { parseRssFeed, type OfflineFeedSource } from './rssParser'
 import { createFeedRefreshQueue } from './refreshQueue'
 import { validateRssFeedUrl } from './rssUrlValidation'
@@ -84,7 +84,8 @@ export async function collectOfflineArticles(items: RssItem[], feeds: RssFeed[],
       const byLink = new Map<string, OfflineFeedSource>()
       if (feed && isOnline() && entries.some((item) => !item.offlineArticle?.fullText || (includeImages && !item.offlineArticle.image))) {
         try {
-          parseRssFeed(await fetchRssFeedXml(feed.url), feed.url, (guid, link, content) => {
+          const document = await fetchRssFeedDocument(feed.url)
+          parseRssFeed(document.body, document.url, (guid, link, content) => {
             byGuid.set(guid, content)
             if (link) byLink.set(link, content)
           })

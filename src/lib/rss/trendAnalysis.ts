@@ -91,8 +91,11 @@ export interface TrendReport {
   focus?: TrendFocus
 }
 
+export type TrendArticle = Pick<RssItem, 'id' | 'feedId' | 'title' | 'categories' | 'summary' |
+  'contentSnippet' | 'publishedAt' | 'fetchedAt' | 'readAt'>
+
 export interface ComputeTrendsOptions {
-  items: RssItem[]
+  items: TrendArticle[]
   windowHours: number
   watchedKeywords?: string[]
   /** Restreint l’analyse à ces flux ; vide ou absent = tous les flux. */
@@ -110,7 +113,7 @@ export interface ComputeRelatedTrendTermsOptions {
   now?: number
 }
 
-function itemTimestamp(item: RssItem): number {
+function itemTimestamp(item: TrendArticle): number {
   return item.publishedAt ?? item.fetchedAt
 }
 
@@ -122,13 +125,13 @@ function itemTimestamp(item: RssItem): number {
  * la tête du classement devant les vrais sujets. Le titre est ce que la
  * rédaction a choisi de dire.
  */
-function trendText(item: RssItem): string {
+function trendText(item: TrendArticle): string {
   return [item.title, item.categories.join(' ')].filter(Boolean).join(' ')
 }
 
 const termsByCategories = new WeakMap<string[], { title: string; terms: ReturnType<typeof extractTerms>; keys: Set<string> }>()
 
-function articleTerms(item: RssItem) {
+function articleTerms(item: TrendArticle) {
   const cached = termsByCategories.get(item.categories)
   if (cached?.title === item.title) return cached
   const terms = extractTerms(trendText(item))
@@ -142,7 +145,7 @@ function articleTerms(item: RssItem) {
  * l’utilisateur a nommé le mot cherché, donc une occurrence dans le résumé
  * l’intéresse — c’est une requête, pas un classement.
  */
-function keywordText(item: RssItem): string {
+function keywordText(item: TrendArticle): string {
   return [item.title, item.summary || item.contentSnippet, item.categories.join(' ')]
     .filter(Boolean)
     .join(' ')
@@ -190,7 +193,7 @@ const BOILERPLATE_MIN_ITEMS = 8
  * le classement en cumulant un article sur deux du corpus. Le terme reste
  * comptabilisé pour les sources qui ne le répètent pas.
  */
-function findBoilerplateTerms(items: RssItem[]): Map<string, Set<string>> {
+function findBoilerplateTerms(items: TrendArticle[]): Map<string, Set<string>> {
   const itemsPerFeed = new Map<string, number>()
   const termCountsPerFeed = new Map<string, Map<string, number>>()
 
@@ -236,8 +239,8 @@ export function computeTrends({
 
   const scoped = feedFilter ? items.filter((item) => feedFilter.has(item.feedId)) : items
 
-  const currentItems: RssItem[] = []
-  const previousItems: RssItem[] = []
+  const currentItems: TrendArticle[] = []
+  const previousItems: TrendArticle[] = []
   for (const item of scoped) {
     const timestamp = itemTimestamp(item)
     if (timestamp >= windowStart && timestamp <= now) {
@@ -351,13 +354,13 @@ export function computeTrends({
 /** Même corpus, mêmes bornes et mêmes exclusions que le classement global. */
 function computeFocus({ focus, currentItems, previousItems, boilerplate, windowStart, bucketMs }: {
   focus: TrendFocusSelection
-  currentItems: RssItem[]
-  previousItems: RssItem[]
+  currentItems: TrendArticle[]
+  previousItems: TrendArticle[]
   boilerplate: Map<string, Set<string>>
   windowStart: number
   bucketMs: number
 }): TrendFocus {
-  const matches = (item: RssItem) => focus.kind === 'keyword'
+  const matches = (item: TrendArticle) => focus.kind === 'keyword'
     ? matchesKeyword(keywordText(item), focus.label)
     : !boilerplate.get(item.feedId)?.has(focus.key)
       && articleTerms(item).keys.has(focus.key)
@@ -670,8 +673,8 @@ function computeWatchedStats({
   bucketMs,
 }: {
   watchedKeywords: string[]
-  currentItems: RssItem[]
-  previousItems: RssItem[]
+  currentItems: TrendArticle[]
+  previousItems: TrendArticle[]
   windowStart: number
   bucketMs: number
 }): WatchedKeywordStat[] {

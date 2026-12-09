@@ -4,6 +4,7 @@ import { RssFeeds } from '@/views/RssFeeds'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { useRssRefreshScheduler } from '@/lib/hooks/useRssRefreshScheduler'
 import { PwaPrompts } from '@/components/pwa/PwaPrompts'
+import { synchronizeRssWindows } from '@/stores/rssStore'
 
 /** Chargé à la demande : la plupart des lancements ne l'affichent jamais. */
 const OnboardingTour = lazy(() =>
@@ -17,6 +18,7 @@ export default function App() {
   const onboardingCompleted = useSettingsStore((state) => state.onboardingCompleted)
   const updateSettings = useSettingsStore((state) => state.updateSettings)
   const [startAction, setStartAction] = useState<'catalog' | 'url'>()
+  useEffect(synchronizeRssWindows, [])
   useRssRefreshScheduler()
 
   // Le thème est appliqué via la classe `.dark` (cf. index.css et le script

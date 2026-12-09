@@ -84,7 +84,10 @@ export function useRssRefreshScheduler() {
 
     const onOnline = () => void tick('online')
 
-    void tick('resume')
+    const unsubscribe = useRssStore.persist.onFinishHydration(() => {
+      if (!document.hidden) void tick('resume')
+    })
+    if (useRssStore.persist.hasHydrated()) void tick('resume')
     const interval = window.setInterval(() => void tick('interval'), SCHEDULER_TICK_MS)
     document.addEventListener('visibilitychange', onVisibilityChange)
     window.addEventListener('online', onOnline)
@@ -93,6 +96,7 @@ export function useRssRefreshScheduler() {
       window.clearInterval(interval)
       document.removeEventListener('visibilitychange', onVisibilityChange)
       window.removeEventListener('online', onOnline)
+      unsubscribe()
     }
   }, [])
 }

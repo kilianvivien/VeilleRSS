@@ -3,7 +3,9 @@ import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { extname, join, normalize } from 'node:path'
+import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
+import { createKeywordPushHandler } from '../server/keywordPush.mjs'
 
 const HOST = process.env.HOST || '0.0.0.0'
 const PORT = Number.parseInt(process.env.PORT || '8080', 10)
@@ -12,7 +14,7 @@ const UPSTREAM_TIMEOUT_MS = 8_000
 const MAX_BYTES = 5 * 1024 * 1024
 const MAX_REDIRECTS = 5
 const FEED_ACCEPT =
-  'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8'
+  'application/rss+xml, application/atom+xml, application/feed+json, application/xml, text/xml;q=0.9, */*;q=0.8'
 const FEED_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 DiploRevue/2.0 (+RSS reader)'
 
@@ -149,13 +151,25 @@ async function readCapped(response) {
   return result
 }
 
-function sendText(response, status, message) {
+function sendText(response, status, message, upstreamStatus) {
   response.writeHead(status, {
     'Content-Type': 'text/plain; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
+    ...(upstreamStatus ? { 'X-Veille-Upstream-Status': String(upstreamStatus) } : {}),
   })
   response.end(message)
+}
+
+async function loadFeed(feedUrl) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS)
+  try {
+    const upstream = await fetchFeed(feedUrl, controller.signal)
+    return { upstream, bytes: upstream.ok ? await readCapped(upstream) : null }
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 async function serveRssProxy(requestUrl, response) {
@@ -168,34 +182,56 @@ async function serveRssProxy(requestUrl, response) {
   } catch {
     return sendText(response, 400, 'URL de flux invalide.')
   }
-
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS)
   try {
-    const upstream = await fetchFeed(feedUrl, controller.signal)
+    const { upstream, bytes } = await loadFeed(feedUrl)
     if (!upstream.ok) {
       return sendText(
         response,
         upstream.status === 404 ? 404 : 502,
-        `Le flux a répondu avec le statut ${upstream.status}.`
+        `Le flux a répondu avec le statut ${upstream.status}.`,
+        upstream.status,
       )
     }
-    const body = await readCapped(upstream)
     response.writeHead(200, {
       'Content-Type': upstream.headers.get('content-type') || 'application/xml; charset=utf-8',
+      'X-Veille-Feed-Url': upstream.url || feedUrl.href,
       'Cache-Control': 'public, max-age=60, stale-while-revalidate=600',
       'X-Content-Type-Options': 'nosniff',
     })
-    response.end(body)
+    response.end(bytes)
   } catch (error) {
     if (error instanceof ProxyError) return sendText(response, error.status, error.message)
     if (error instanceof Error && error.name === 'AbortError') {
       return sendText(response, 504, "Le flux n'a pas répondu dans le délai imparti.")
     }
     return sendText(response, 502, error instanceof Error ? error.message : 'Échec du proxy RSS.')
-  } finally {
-    clearTimeout(timer)
   }
+}
+
+const handleKeywordPush = createKeywordPushHandler({
+  async readFeed(url) {
+    const { upstream, bytes } = await loadFeed(new URL(url))
+    if (!upstream.ok) throw new Error(`Flux indisponible (${upstream.status}).`)
+    return { body: new TextDecoder().decode(bytes), url: upstream.url || url }
+  },
+})
+
+async function serveKeywordPush(request, requestUrl, response) {
+  const configuredOrigin = process.env.VEILLE_PUSH_ORIGIN
+  const url = configuredOrigin ? new URL(requestUrl.pathname + requestUrl.search, configuredOrigin) : requestUrl
+  const method = request.method || 'GET'
+  const headers = new Headers()
+  for (const [key, value] of Object.entries(request.headers)) {
+    if (typeof value === 'string') headers.set(key, value)
+  }
+  const init = { method, headers }
+  if (method === 'POST') {
+    init.body = Readable.toWeb(request)
+    init.duplex = 'half'
+  }
+  const result = await handleKeywordPush(new Request(url, init))
+  response.writeHead(result.status, Object.fromEntries(result.headers))
+  response.end(await result.text())
 }
 
 function cacheControl(pathname) {
@@ -240,6 +276,7 @@ const server = createServer(async (request, response) => {
   try {
     const requestUrl = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`)
     if (requestUrl.pathname === '/healthz') return sendText(response, 200, 'ok')
+    if (requestUrl.pathname === '/api/keyword-push') return await serveKeywordPush(request, requestUrl, response)
     if (requestUrl.pathname === '/api/rss-proxy') {
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         response.setHeader('Allow', 'GET, HEAD')

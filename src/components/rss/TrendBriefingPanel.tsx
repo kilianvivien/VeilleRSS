@@ -26,6 +26,7 @@ interface TrendBriefingPanelProps {
   currentItemCount: number
   available: boolean
   loading: boolean
+  preparing: boolean
   providerLabel: string
   error: string | null
   onGenerate: () => void
@@ -69,6 +70,7 @@ export function TrendBriefingPanel({
   currentItemCount,
   available,
   loading,
+  preparing,
   providerLabel,
   error,
   onGenerate,
@@ -85,7 +87,14 @@ export function TrendBriefingPanel({
   const handleCopy = async () => {
     if (!briefing) return
     const header = `Briefing IA${briefing.topic ? ` — ${briefing.topic}` : ''} — ${formatWindow(briefing.windowHours)} — ${briefing.stats.itemCount} articles, ${briefing.stats.sourceCount} sources`
-    await copyToClipboard([header, '', ...briefing.lines].join('\n'))
+    const cited = briefing.lines.map((line, index) => {
+      const links = (briefing.citations?.byLine[index] ?? []).flatMap((ref) => {
+        const source = briefing.citations?.sources[ref]
+        return source ? [`  - ${source.source} · ${source.title} · ${source.url}`] : []
+      })
+      return [line, ...links].join('\n')
+    })
+    await copyToClipboard([header, '', ...cited].join('\n'))
     setCopied(true)
     window.setTimeout(() => setCopied(false), 2000)
   }
@@ -121,7 +130,7 @@ export function TrendBriefingPanel({
             <Button
               variant="primary"
               onClick={onGenerate}
-              disabled={!available || loading}
+              disabled={!available || loading || preparing}
               title={generateTitle}
               aria-label={loading ? 'Rédaction en cours' : generateLabel}
               className="ml-auto min-h-11 shrink-0 rounded-xl px-3 sm:px-4"
@@ -145,7 +154,7 @@ export function TrendBriefingPanel({
               value={topic}
               onChange={(event) => onTopicChange(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === 'Enter' && available && !loading) onGenerate()
+                if (event.key === 'Enter' && available && !loading && !preparing) onGenerate()
               }}
               placeholder="Sur quel sujet ? (facultatif)"
               aria-label="Limiter le briefing à un sujet"
@@ -195,6 +204,9 @@ export function TrendBriefingPanel({
           </p>
         ) : null}
 
+        {preparing && !loading ? (
+          <p role="status" className="text-sm text-[var(--text-secondary)]">Analyse des articles en cours…</p>
+        ) : null}
         {loading ? (
           <BriefingSkeleton />
         ) : briefing === null ? (
@@ -273,7 +285,18 @@ export function TrendBriefingPanel({
                       <span className="font-mono text-sm text-[var(--link)] tabular-nums">
                         {String(index + 1).padStart(2, '0')}
                       </span>
-                      <span className="font-serif text-[17px] leading-[1.6] text-[var(--text-primary)]">{line}</span>
+                      <div>
+                        <p className="font-serif text-[17px] leading-[1.6] text-[var(--text-primary)]">{line}</p>
+                        {(briefing.citations?.byLine[index] ?? []).map((reference) => {
+                          const source = briefing.citations?.sources[reference]
+                          return source ? (
+                            <a key={reference} href={source.url} target="_blank" rel="noopener noreferrer"
+                              className="mr-2 inline-block py-1 text-xs text-[var(--link)] underline underline-offset-2">
+                              {source.source} · {source.title}
+                            </a>
+                          ) : null
+                        })}
+                      </div>
                     </li>
                   ))}
                 </ol>

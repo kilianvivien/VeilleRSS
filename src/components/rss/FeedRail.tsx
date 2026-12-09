@@ -8,10 +8,14 @@ import type { RssFeedHealth, RssFeedStats } from '@/stores/rssStore'
 
 export type SmartView = 'all' | 'unread' | 'saved'
 
-const HEALTH_STYLES: Record<RssFeedHealth, { className: string; label: string }> = {
+export const HEALTH_STYLES: Record<RssFeedHealth, { className: string; label: string }> = {
   ok: { className: 'bg-[var(--success)]', label: 'À jour' },
   stale: { className: 'bg-[var(--warning)]', label: 'Rien de neuf depuis plus d’une semaine' },
   error: { className: 'bg-[var(--error)]', label: 'Dernier rafraîchissement en échec' },
+  empty: { className: 'bg-[var(--warning)]', label: 'Aucun article daté' },
+  temporary: { className: 'bg-[var(--warning)]', label: 'Échec temporaire' },
+  unsupported: { className: 'bg-[var(--error)]', label: 'Format illisible ou non pris en charge' },
+  unavailable: { className: 'bg-[var(--error)]', label: 'Source inaccessible' },
   never: { className: 'bg-[var(--text-muted)]', label: 'Jamais rafraîchi' },
   disabled: {
     className: 'bg-transparent border border-[var(--border-strong)]',

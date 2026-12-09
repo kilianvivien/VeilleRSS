@@ -350,7 +350,7 @@ export function summarizeBackup(backup: VeilleBackup): BackupSummary {
  * Les clés API et adresses de relais déjà saisies dans ce navigateur restent
  * en place.
  */
-export function restoreBackup(backup: VeilleBackup): void {
-  useRssStore.getState().replaceData(backup.rss)
+export async function restoreBackup(backup: VeilleBackup): Promise<void> {
+  await useRssStore.getState().replaceData(backup.rss)
   useSettingsStore.getState().updateSettings(backup.preferences)
 }

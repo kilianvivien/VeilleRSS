@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.0.0-6a5ae0?style=flat-square" alt="Version v1.0.0">
+  <img src="https://img.shields.io/badge/version-v1.5.0-6a5ae0?style=flat-square" alt="Version v1.5.0">
   <img src="https://img.shields.io/badge/React-19-149eca?style=flat-square&logo=react&logoColor=white" alt="React 19">
   <img src="https://img.shields.io/badge/PWA-installable-5a0fc8?style=flat-square" alt="PWA installable">
   <img src="https://img.shields.io/badge/Docker-prêt-2496ed?style=flat-square&logo=docker&logoColor=white" alt="Compatible Docker">
@@ -73,14 +73,14 @@ L'intelligence artificielle est facultative. Sans clé API, la lecture, la reche
 
 ### 🛰️ Sources et collecte
 
-- ajout de n'importe quel flux RSS ou Atom à partir de son URL ;
+- ajout de flux RSS, Atom et JSON Feed à partir de leur URL ;
 - détection automatique du flux lorsqu'une page web compatible est collée ;
 - catalogue de plus de 200 sources prêtes à l'emploi : presse française (nationale, régionale, audiovisuelle, économique), action publique et administration, Belgique et Suisse francophones, presse européenne (Allemagne, Europe du Sud, du Nord, centrale et orientale), presse turque, médias internationaux, Moyen-Orient et Afrique du Nord, Afrique, Asie-Pacifique, Amériques et institutions européennes ;
 - classement des sources par catégories ;
 - import et export OPML pour migrer facilement depuis ou vers un autre lecteur RSS ;
 - sauvegarde complète dans un fichier (sources, articles, mots-clés suivis, réglages) et restauration sur n'importe quel appareil ;
 - actualisation manuelle ou automatique, avec une fréquence réglable par source ;
-- indicateur de santé des flux et déduplication des articles.
+- indicateur de santé des flux, écran **État des sources** avec diagnostic et actions de reprise, et déduplication des articles.
 
 ### 📖 Lecture et organisation
 
@@ -89,7 +89,7 @@ L'intelligence artificielle est facultative. Sans clé API, la lecture, la reche
 - recherche instantanée dans les titres, extraits, auteurs et noms de sources, avec surlignage ;
 - recherches enregistrées depuis **Options des articles**, avec le texte, la vue et les filtres actifs ; groupes de sources personnalisés et catégories accessibles depuis **Sources** ;
 - menu **Options des articles** (`…`) pour trier par date ou par source, régler la densité et sélectionner les résultats ;
-- marquage lu/non lu, sauvegarde et sélection multiple, avec une barre flottante qui n'apparaît qu'avec une sélection ; sur mobile, les cases apparaissent après la sélection depuis le menu ;
+- marquage lu/non lu, sauvegarde et sélection multiple. Les onglets d’un même navigateur partagent les modifications de la bibliothèque ;
 - lecteur éditorial (typographie serif, taille réglable) qui replace l'article dans la constellation et indique les autres sources qui couvrent le sujet ;
 - partage d'un article en un geste, vers la carte de partage du système ou le presse-papiers, dans sa version originale ou traduite ;
 - navigation tactile : tirer pour actualiser, balayer un article pour le classer et passer au précédent ou au suivant dans le lecteur ;
@@ -104,14 +104,14 @@ L'intelligence artificielle est facultative. Sans clé API, la lecture, la reche
 - détail du sujet sélectionné : évolution, comparaison, sujets liés et derniers articles ; sur mobile, un appui sur un sujet ouvre son détail et un curseur permet de comparer les tranches horaires ;
 - liste **Parcourir les sujets** pour retrouver aussi les sujets que le graphe ne peut pas afficher sans chevauchement ;
 - suivi de mots-clés et filtrage immédiat des articles correspondants ;
-- notifications locales pour les nouveaux résultats lorsque l'application tourne en arrière-plan ;
+- historique local dans **Alertes de veille**, notifications locales en arrière-plan et notifications à distance facultatives sur les déploiements configurés ;
 - détection des termes en progression à partir des articles déjà collectés.
 
 ### ✨ Intelligence artificielle
 
 - traduction d'un article vers la langue choisie ;
 - affinage des tendances afin d'écarter les termes trop génériques ;
-- génération d'un briefing éditorial, sur toute la période ou sur un sujet proposé parmi les tendances, avec statistiques et graphiques calculés localement ;
+- génération d'un briefing éditorial, sur toute la période ou sur un sujet, avec citations cliquables et statistiques calculées localement ;
 - fournisseur différent possible pour la traduction et pour la veille ;
 - prise en charge de Gemini, Mistral, OpenRouter, Albert, Apple Foundation Models sur Mac et d'un modèle local compatible (Ollama ou LM Studio).
 
@@ -169,7 +169,7 @@ Dans Safari, ouvrez la PWA Vercel, choisissez **Apple Foundation Models**, rempl
 - raccourcis PWA et partage d'une URL vers l'application sur les plateformes compatibles ;
 - tutoriel de prise en main au premier lancement.
 
-> La récupération de nouveaux flux, la traduction et la génération IA nécessitent une connexion. Les notifications sont locales : sans serveur de notification, elles ne peuvent pas réveiller une application complètement fermée. Sur iPhone, elles nécessitent l'installation de la PWA.
+> La récupération de nouveaux flux, la traduction et la génération IA nécessitent une connexion. Les notifications à distance après fermeture sont facultatives et se règlent depuis **Alertes de veille**. Sur iPhone, les notifications nécessitent l’installation de la PWA.
 
 ---
 
@@ -193,13 +193,13 @@ Le tutoriel intégré guide ensuite l'ajout des premières sources.
 
 ## Auto-hébergement avec Docker
 
-La release `v1.0.0` fournit un déploiement Docker secondaire et autonome. Le conteneur compile l'interface, sert les fichiers statiques et expose le proxy RSS sur le même domaine.
+Docker fournit un déploiement secondaire et autonome. Le conteneur compile l’interface, sert les fichiers statiques et expose le proxy RSS sur le même domaine.
 
-Téléchargez l'archive `veille-rss-1.0.0-docker.tar.gz` depuis la [release GitHub](https://github.com/kilianvivien/VeilleRSS/releases/tag/v1.0.0), puis décompressez-la et ouvrez un terminal dans le dossier obtenu. Docker avec Docker Compose doit être installé. L'image est construite sur votre machine ; une connexion Internet est nécessaire pour télécharger Node.js et les dépendances.
+Clonez le dépôt et ouvrez un terminal dans le dossier obtenu. Docker avec Docker Compose doit être installé. La construction de l’image télécharge Node.js et les dépendances.
 
 ```bash
-tar -xzf veille-rss-1.0.0-docker.tar.gz
-cd veille-rss-1.0.0
+git clone https://github.com/kilianvivien/VeilleRSS.git
+cd VeilleRSS
 ```
 
 > **En bref :** aucune base de données, aucun volume et aucune variable secrète ne sont nécessaires. Les données restent dans le navigateur de chaque utilisateur.
@@ -219,14 +219,14 @@ docker compose down
 ### Avec Docker seul
 
 ```bash
-docker build -t veille-rss:1.0.0 .
-docker run --name veille-rss -p 8080:8080 --restart unless-stopped veille-rss:1.0.0
+docker build -t veille-rss:1.5.0 .
+docker run --name veille-rss -p 8080:8080 --restart unless-stopped veille-rss:1.5.0
 ```
 
 Le port interne peut être changé avec `PORT`. En production, placez idéalement le conteneur derrière un reverse proxy HTTPS :
 
 ```bash
-docker run -p 3000:3000 -e PORT=3000 veille-rss:1.0.0
+docker run -p 3000:3000 -e PORT=3000 veille-rss:1.5.0
 ```
 
 Un point de contrôle est disponible sur `/healthz`. Aucune persistance Docker n'est nécessaire, car les données utilisateur sont stockées dans le navigateur et non dans le conteneur.
@@ -307,7 +307,7 @@ public/               Manifeste, icônes et captures
 
 - **IndexedDB** : sources, articles, statuts lu/sauvegardé, sélections et résultats de veille — un enregistrement par source et par article, pour ne réécrire que ce qui change ;
 - **localStorage** : préférences d'interface, configuration IA et clés API ;
-- **aucune base de données serveur** et aucun compte utilisateur.
+- **Local au navigateur** pour la bibliothèque. Les déploiements qui activent Web Push stockent séparément les abonnements et les sélections explicitement envoyées au serveur.
 
 Le navigateur peut effacer ces données si l'utilisateur supprime les données du site. **Paramètres → Sauvegarde** exporte un fichier JSON complet (sources, articles, mots-clés suivis, réglages) et le restaure, sur cet appareil ou un autre. Ce fichier ne contient ni clé API ni adresse de relais IA. L'export OPML, lui, ne couvre que la liste des sources.
 
@@ -326,9 +326,27 @@ Les flux qui bloquent CORS continuent donc à utiliser le proxy ; leur récupér
 
 Le service worker est généré au moment du build avec un identifiant déterministe basé sur les fichiers produits. Il précache le cœur de l’application et prépare les vues secondaires hors connexion sans les exécuter au démarrage. Les articles et packs téléchargés restent dans IndexedDB. Les en-têtes Vercel existants restent la configuration de référence ; Docker reproduit les règles de cache nécessaires aux ressources et au service worker.
 
+### Notifications à distance facultatives
+
+L’écran **Alertes de veille** conserve les correspondances issues des actualisations locales, quel que soit le déploiement. Web Push ajoute des notifications après fermeture sur un navigateur compatible. L’utilisateur choisit séparément jusqu’à cinq flux et dix mots-clés, puis peut modifier ou supprimer cet abonnement dans le même écran.
+
+Sur Vercel ou Docker, activez le service en configurant ces variables côté serveur. Utilisez un magasin Redis compatible avec l’API REST d’Upstash et un déploiement HTTPS.
+
+| Variable | Valeur |
+| --- | --- |
+| `VEILLE_PUSH_REDIS_URL` et `VEILLE_PUSH_REDIS_TOKEN` | URL HTTPS et jeton REST Redis |
+| `VEILLE_PUSH_PUBLIC_KEY` et `VEILLE_PUSH_PRIVATE_KEY` | Paire VAPID stable, générée avec `npx web-push generate-vapid-keys` |
+| `VEILLE_PUSH_SUBJECT` | Contact VAPID, par exemple `mailto:alertes@example.org` |
+| `CRON_SECRET` | Secret aléatoire du planificateur, d’au moins 24 caractères |
+| `VEILLE_PUSH_ORIGIN` | URL publique HTTPS pour Docker derrière un proxy inverse |
+
+Avec Docker Compose, fournissez ces valeurs au démarrage, par exemple via `docker compose --env-file .env.push.local up -d --build`. Planifiez un GET vers `/api/keyword-push?dispatch=1` sur l’URL publique avec l’en-tête `Authorization: Bearer <CRON_SECRET>`. Vercel Cron peut appeler ce chemin à la fréquence permise par le forfait. Un planificateur externe peut l’appeler sur Vercel ou Docker. Chaque exécution traite jusqu’à trois abonnements à tour de rôle. Réglez la fréquence en fonction du nombre d’abonnements et du délai souhaité. Le rattrapage distant se limite aux 48 dernières heures.
+
+Le service conserve les abonnements, les flux et les mots-clés sélectionnés, ainsi que les identifiants des correspondances déjà envoyées. La désactivation supprime l’abonnement du serveur. Les notifications et les correspondances collectées localement peuvent arriver à des moments différents.
+
 ## Vie privée et sécurité
 
-- Les données de veille ne sont pas synchronisées vers un serveur du projet.
+- La bibliothèque reste locale. Web Push transmet la sélection d’alertes lorsque l’utilisateur active le service.
 - Les éditeurs des flux accessibles directement reçoivent les requêtes du navigateur et peuvent voir l'adresse IP de l'utilisateur.
 - Les fournisseurs IA ne reçoivent du contenu que lorsqu'une action IA est lancée.
 - Chaque fournisseur applique ses propres conditions de conservation et de traitement.

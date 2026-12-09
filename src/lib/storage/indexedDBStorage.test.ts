@@ -5,7 +5,7 @@ import { createRecordStorage } from './indexedDBStorage'
 
 interface TestState {
   feeds: Array<{ id: string; title: string }>
-  items: Array<{ id: string; readAt: number | null }>
+  items: Array<{ id: string; readAt: number | null; savedAt?: number }>
   settings: { density: string }
 }
 
@@ -129,6 +129,44 @@ describe('createRecordStorage', () => {
 
     const reloaded = await createRecordStorage<TestState>(NAME).getItem(KEY)
     expect(reloaded?.state.items).toHaveLength(2)
+  })
+
+  it('préserve une sauvegarde quand un autre onglet marque le même article comme lu', async () => {
+    const first = await hydratedStorage()
+    const state = sampleState()
+    await first.setItem(KEY, { state, version: 5 })
+    const second = createRecordStorage<TestState>(NAME)
+    const stale = (await second.getItem(KEY))!.state
+    await Promise.all([
+      first.setItem(KEY, { state: { ...state, items: [{ ...state.items[0], savedAt: 12 }, ...state.items.slice(1)] }, version: 5 }),
+      second.setItem(KEY, { state: { ...stale, items: [{ ...stale.items[0], readAt: 15 }, ...stale.items.slice(1)] }, version: 5 }),
+    ])
+    const latest = (await createRecordStorage<TestState>(NAME).getItem(KEY))!.state
+    expect(latest.items[0]).toEqual({ id: 'item-1', readAt: 15, savedAt: 12 })
+  })
+
+  it('rejette une écriture ancienne après un remplacement de la bibliothèque', async () => {
+    const first = await hydratedStorage()
+    const state = sampleState()
+    await first.setItem(KEY, { state, version: 5 })
+    const second = createRecordStorage<TestState>(NAME)
+    const stale = (await second.getItem(KEY))!.state
+    const restored = { ...state, feeds: [], items: [{ id: 'restored', readAt: null }] }
+    await first.replaceItem(KEY, { state: restored, version: 5 })
+    await second.setItem(KEY, { state: { ...stale, settings: { density: 'comfortable' } }, version: 5 })
+    await expect(second.confirmWrite()).rejects.toThrow()
+    const latest = (await createRecordStorage<TestState>(NAME).getItem(KEY))!.state
+    expect(latest).toEqual(restored)
+  })
+
+  it('garde la bibliothèque existante lorsque le remplacement ne peut pas être écrit', async () => {
+    const storage = await hydratedStorage()
+    const state = sampleState()
+    await storage.setItem(KEY, { state, version: 5 })
+    const put = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementationOnce(() => { throw new Error('quota') })
+    await expect(storage.replaceItem(KEY, { state: { ...state, items: [] }, version: 5 })).rejects.toThrow('quota')
+    put.mockRestore()
+    expect((await createRecordStorage<TestState>(NAME).getItem(KEY))!.state).toEqual(state)
   })
 
   it('ignore une écriture émise avant la fin de la première lecture', async () => {

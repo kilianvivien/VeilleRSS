@@ -11,7 +11,7 @@
  * rouvrirait la modale d'ajout indéfiniment).
  */
 
-export type LaunchView = 'all' | 'unread' | 'saved' | 'trends' | 'briefing'
+export type LaunchView = 'all' | 'unread' | 'saved' | 'trends' | 'briefing' | 'alerts'
 
 export interface LaunchIntent {
   view?: LaunchView
@@ -19,7 +19,7 @@ export interface LaunchIntent {
   sharedUrl?: string
 }
 
-const LAUNCH_VIEWS: LaunchView[] = ['all', 'unread', 'saved', 'trends', 'briefing']
+const LAUNCH_VIEWS: LaunchView[] = ['all', 'unread', 'saved', 'trends', 'briefing', 'alerts']
 
 /** Une cible de partage reçoit souvent le lien dans `text`, pas dans `url`. */
 function firstHttpUrl(value: string): string | undefined {

@@ -1,4 +1,4 @@
-import { fetchRssFeedXml } from './rssFetchService'
+import { fetchRssFeedDocument } from './rssFetchService'
 import { isDatedRssItem, parseRssFeed } from './rssParser'
 
 /**
@@ -24,8 +24,8 @@ export interface FeedProbeResult {
 
 export async function probeFeed(url: string): Promise<FeedProbeResult> {
   try {
-    const xml = await fetchRssFeedXml(url)
-    const parsed = parseRssFeed(xml, url)
+    const document = await fetchRssFeedDocument(url)
+    const parsed = document.parsed ?? parseRssFeed(document.body, document.url)
     const dated = parsed.items.filter(isDatedRssItem)
     const undatedCount = parsed.items.length - dated.length
 

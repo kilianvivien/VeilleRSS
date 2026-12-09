@@ -2,9 +2,11 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type {
   RssDensity,
+  ParsedRssFeed,
   RssFeed,
   RssItem,
   RssItemTranslation,
+  RssKeywordAlert,
   RssOfflineArticle,
   RssReadingPack,
   RssSettings,
@@ -15,7 +17,8 @@ import type {
 import { STORAGE_KEY } from '@/lib/constants/storageConstants'
 import { createRecordStorage } from '@/lib/storage/indexedDBStorage'
 import { generateId } from '@/lib/utils/id'
-import { fetchRssFeedXml } from '@/lib/rss/rssFetchService'
+import { fetchRssFeedDocument } from '@/lib/rss/rssFetchService'
+import { FeedReadError, type FeedIssue } from '@/lib/rss/feedError'
 import { isDatedRssItem, parseRssFeed } from '@/lib/rss/rssParser'
 import { mergeRssItems } from '@/lib/rss/rssDeduplication'
 import { formatRssItemsForMagicReview } from '@/lib/rss/rssImportFormatter'
@@ -27,6 +30,7 @@ import type { OpmlFeedEntry } from '@/lib/rss/opml'
 import type { CatalogFeed } from '@/lib/rss/feedCatalog'
 import { foldForMatching } from '@/lib/rss/textAnalysis'
 import { createFeedRefreshQueue } from '@/lib/rss/refreshQueue'
+import { collectKeywordAlerts } from '@/lib/rss/keywordAlerts'
 
 const enqueueRefresh = createFeedRefreshQueue()
 const activeRefreshes = new Map<string, symbol>()
@@ -56,6 +60,7 @@ interface RssState {
   aiTrendSelection: RssTrendAiSelection | null
   /** Dernier Briefing IA produit, conservé avec ses statistiques. */
   trendBriefing: RssTrendBriefing | null
+  keywordAlerts: RssKeywordAlert[]
 
   addFeed: (url: string, options?: { allowHttp?: boolean }) => Promise<string>
   importFeeds: (entries: OpmlFeedEntry[], options?: { allowHttp?: boolean }) => { added: number; skipped: number; feedIds: string[] }
@@ -81,17 +86,19 @@ interface RssState {
   clearAiTrendSelection: () => void
   setTrendBriefing: (briefing: RssTrendBriefing) => void
   clearTrendBriefing: () => void
+  markKeywordAlertsSeen: (id?: string) => void
   /** Remplace flux, articles et réglages — restauration d’une sauvegarde. */
-  replaceData: (data: { feeds: RssFeed[]; items: RssItem[]; settings: RssSettings }) => void
+  replaceData: (data: { feeds: RssFeed[]; items: RssItem[]; settings: RssSettings }) => Promise<void>
 }
 
 type PersistedRssState = Pick<RssState, 'feeds' | 'items' | 'selectedItemIds' | 'isRefreshing' |
-  'refreshingFeedIds' | 'settings' | 'aiTrendSelection' | 'trendBriefing'>
+  'refreshingFeedIds' | 'settings' | 'aiTrendSelection' | 'trendBriefing' | 'keywordAlerts'>
 const rssStorageKey = `${STORAGE_KEY}-rss`
 const rssStorage = createRecordStorage<PersistedRssState>(rssStorageKey)
+const RSS_STORAGE_VERSION = 5
+let replacingLibrary = false
 
-function createItems(feedId: string, xml: string, feedUrl: string): { feedUpdates: Partial<RssFeed>; items: RssItem[] } {
-  const parsed = parseRssFeed(xml, feedUrl)
+function createItems(feedId: string, parsed: ParsedRssFeed): { feedUpdates: Partial<RssFeed>; items: RssItem[] } {
   const now = Date.now()
 
   // Sans date de publication, un article était affiché à l'heure de collecte et
@@ -112,7 +119,8 @@ function createItems(feedId: string, xml: string, feedUrl: string): { feedUpdate
       lastError:
         undatedCount > 0 && dated.length === 0
           ? `Ce flux publie ${undatedCount} article${undatedCount > 1 ? 's' : ''} sans date : aucun n'est affichable.`
-          : null,
+          : dated.length === 0 ? 'Le flux répond mais ne contient aucun article.' : null,
+      issue: dated.length === 0 ? 'empty' : null,
       consecutiveFailures: 0,
       updatedAt: now,
     },
@@ -193,6 +201,7 @@ export const useRssStore = create<RssState>()(
       settings: defaultRssSettings,
       aiTrendSelection: null,
       trendBriefing: null,
+      keywordAlerts: [],
 
       addFeed: async (url, options = {}) => {
         const validation = validateRssFeedUrl(url, { allowHttp: options.allowHttp })
@@ -333,7 +342,7 @@ export const useRssStore = create<RssState>()(
           state.feeds.some((candidate) => candidate.id === id && candidate.url === feed.url)
 
         return enqueueRefresh(JSON.stringify([revision, id, feed.url]), new URL(feed.url).hostname, async () => {
-          if (!isCurrent(get())) return
+          if (replacingLibrary || !isCurrent(get())) return
           const token = Symbol()
           activeRefreshes.set(id, token)
           const fetchedAt = Date.now()
@@ -349,13 +358,14 @@ export const useRssStore = create<RssState>()(
           }))
 
           try {
-            const xml = await fetchRssFeedXml(feed.url)
-            const result = createItems(id, xml, feed.url)
+            const document = await fetchRssFeedDocument(feed.url)
+            const result = createItems(id, document.parsed ?? parseRssFeed(document.body, document.url))
             set((state) => {
               if (!isCurrent(state)) return state
               const previous = state.items.filter((item) => item.feedId === id)
               const merged = sortItems(mergeRssItems(previous, result.items, state.settings.itemsPerFeedLimit))
               const changed = merged.length !== previous.length || merged.some((item, index) => item !== previous[index])
+              const known = new Set(previous.map(({ id: itemId }) => itemId))
               return {
                 feeds: state.feeds.map((candidate) =>
                   candidate.id === id ? { ...candidate, ...result.feedUpdates } : candidate
@@ -363,6 +373,10 @@ export const useRssStore = create<RssState>()(
                 items: changed
                   ? sortItems([...state.items.filter((item) => item.feedId !== id), ...merged])
                   : state.items,
+                keywordAlerts: collectKeywordAlerts(state.keywordAlerts,
+                  merged.filter(({ id: itemId }) => !known.has(itemId)),
+                  result.feedUpdates.title ? { ...feed, title: result.feedUpdates.title } : feed,
+                  state.settings.watchedKeywords),
               }
             })
           } catch (error) {
@@ -378,6 +392,7 @@ export const useRssStore = create<RssState>()(
                       ...candidate,
                       lastFetchedAt: fetchedAt,
                       lastError: message,
+                      issue: error instanceof FeedReadError ? error.issue : 'temporary',
                       consecutiveFailures: isNetworkOutage
                         ? (candidate.consecutiveFailures ?? 0)
                         : (candidate.consecutiveFailures ?? 0) + 1,
@@ -566,20 +581,36 @@ export const useRssStore = create<RssState>()(
 
       clearTrendBriefing: () => set({ trendBriefing: null }),
 
-      replaceData: ({ feeds, items, settings }) => {
+      markKeywordAlertsSeen: (id) => set((state) => ({
+        keywordAlerts: state.keywordAlerts.map((alert) => !alert.seenAt && (!id || alert.id === id)
+          ? { ...alert, seenAt: Date.now() } : alert),
+      })),
+
+      replaceData: async ({ feeds, items, settings }) => {
+        if (replacingLibrary) throw new Error('Une restauration est déjà en cours.')
+        replacingLibrary = true
         libraryRevision++
-        set({
+        const replacement: PersistedRssState = {
           feeds,
           items: sortItems(items),
           settings,
           selectedItemIds: [],
           isRefreshing: false,
           refreshingFeedIds: [],
-          refreshProgress: undefined,
           // Tri IA et briefing décrivent les articles remplacés.
           aiTrendSelection: null,
           trendBriefing: null,
-        })
+          keywordAlerts: [],
+        }
+        try {
+          await rssStorage.replaceItem(rssStorageKey, { state: replacement, version: RSS_STORAGE_VERSION })
+          set({ ...replacement, refreshProgress: undefined })
+        } catch (error) {
+          set({ isRefreshing: false, refreshingFeedIds: [], refreshProgress: undefined })
+          throw error
+        } finally {
+          replacingLibrary = false
+        }
       },
 
       getSelectedItemsAsMagicReviewText: () => {
@@ -591,16 +622,17 @@ export const useRssStore = create<RssState>()(
     {
       name: rssStorageKey,
       storage: rssStorage,
-      version: 5,
+      version: RSS_STORAGE_VERSION,
       partialize: (state) => ({
         feeds: state.feeds,
         items: state.items,
-        selectedItemIds: state.selectedItemIds,
+        selectedItemIds: [],
         isRefreshing: false,
         refreshingFeedIds: [],
         settings: state.settings,
         aiTrendSelection: state.aiTrendSelection,
         trendBriefing: state.trendBriefing,
+        keywordAlerts: state.keywordAlerts,
       }),
       // Le stockage rend les articles par identifiant : l'ordre se refait ici.
       merge: (persisted, current) => {
@@ -608,6 +640,9 @@ export const useRssStore = create<RssState>()(
         return {
           ...current,
           ...stored,
+          selectedItemIds: current.selectedItemIds,
+          isRefreshing: current.isRefreshing,
+          refreshingFeedIds: current.refreshingFeedIds,
           items: sortItems(stored.items ?? current.items),
           settings: { ...defaultRssSettings, ...stored.settings },
         }
@@ -651,6 +686,45 @@ export const useRssStore = create<RssState>()(
   )
 )
 
+export function synchronizeRssWindows(): () => void {
+  let synchronizing = false
+  let pending = false
+  let stopped = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const synchronize = async (replace = false) => {
+    if (replace) libraryRevision++
+    pending = true
+    if (synchronizing) return
+    synchronizing = true
+    try {
+      while (pending && !stopped) {
+        pending = false
+        await useRssStore.persist.rehydrate()
+      }
+    } finally {
+      synchronizing = false
+    }
+  }
+  const unsubscribe = rssStorage.subscribe((replace) => {
+    if (replace) {
+      clearTimeout(timer)
+      useRssStore.setState({ isRefreshing: false, refreshingFeedIds: [], refreshProgress: undefined, selectedItemIds: [] })
+      void synchronize(true)
+    } else {
+      clearTimeout(timer)
+      timer = setTimeout(() => void synchronize(), 80)
+    }
+  })
+  const onFocus = () => { if (!window.BroadcastChannel) void synchronize() }
+  window.addEventListener('focus', onFocus)
+  return () => {
+    stopped = true
+    clearTimeout(timer)
+    unsubscribe()
+    window.removeEventListener('focus', onFocus)
+  }
+}
+
 /** Compte les articles par flux : total, non lus, sauvegardés. */
 export function computeFeedStats(items: RssItem[]): Map<string, RssFeedStats> {
   const stats = new Map<string, RssFeedStats>()
@@ -664,7 +738,7 @@ export function computeFeedStats(items: RssItem[]): Map<string, RssFeedStats> {
   return stats
 }
 
-export type RssFeedHealth = 'ok' | 'stale' | 'error' | 'never' | 'disabled'
+export type RssFeedHealth = 'ok' | 'stale' | 'error' | 'never' | 'disabled' | FeedIssue
 
 /**
  * État de santé d’une source, pour la pastille de la barre latérale.
@@ -673,7 +747,7 @@ export type RssFeedHealth = 'ok' | 'stale' | 'error' | 'never' | 'disabled'
  */
 export function getFeedHealth(feed: RssFeed, latestItemAt: number | null, now = Date.now()): RssFeedHealth {
   if (!feed.enabled) return 'disabled'
-  if (feed.lastError) return 'error'
+  if (feed.lastError) return feed.issue ?? 'error'
   if (!feed.lastSuccessAt) return 'never'
   const reference = latestItemAt ?? feed.lastSuccessAt
   const sevenDays = 7 * 24 * 3_600_000

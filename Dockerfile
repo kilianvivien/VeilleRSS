@@ -16,7 +16,11 @@ ENV NODE_ENV=production \
 WORKDIR /app
 
 COPY --from=build --chown=node:node /app/dist ./dist
+COPY --chown=node:node package.json package-lock.json ./
+RUN npm ci --omit=dev
 COPY --chown=node:node docker/server.mjs ./docker/server.mjs
+COPY --chown=node:node server/keywordPush.mjs ./server/keywordPush.mjs
+COPY --chown=node:node src/lib/rss/foldForMatching.mjs ./src/lib/rss/foldForMatching.mjs
 
 USER node
 EXPOSE 8080

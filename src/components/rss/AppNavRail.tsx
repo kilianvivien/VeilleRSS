@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Download, Link2, MoreHorizontal, Moon, RefreshCw, ScrollText, Settings, Sun, Upload, WifiOff } from 'lucide-react'
+import { Activity, Bell, Download, Link2, MoreHorizontal, Moon, RefreshCw, ScrollText, Settings, Sun, Upload, WifiOff } from 'lucide-react'
 import { AddSourcesButton } from './AddSourcesButton'
 import { cn } from '@/lib/utils/cn'
 import { MenuButton } from '@/components/ui/MenuButton'
@@ -21,6 +21,9 @@ interface AppNavRailProps {
   isDarkTheme: boolean
   onRefresh: () => void
   onOpenCatalog: () => void
+  onOpenSourceHealth: () => void
+  onOpenAlerts: () => void
+  unseenAlerts: number
   onAddFeedUrl: () => void
   onImportOpml: () => void
   onExportOpml: () => void
@@ -69,6 +72,9 @@ export function AppNavRail({
   isDarkTheme,
   onRefresh,
   onOpenCatalog,
+  onOpenSourceHealth,
+  onOpenAlerts,
+  unseenAlerts,
   onAddFeedUrl,
   onImportOpml,
   onExportOpml,
@@ -146,6 +152,14 @@ export function AppNavRail({
             </li>
           )
         })}
+        <li>
+          <button type="button" onClick={onOpenAlerts}
+            className="flex h-[38px] w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left text-[13px] text-[var(--text-muted)] hover:bg-[var(--hover)]">
+            <Bell className="h-[17px] w-[17px]" aria-hidden="true" />
+            <span className="flex-1">Alertes de veille</span>
+            {unseenAlerts ? <span className="font-mono text-[11px] tabular-nums">{unseenAlerts}</span> : null}
+          </button>
+        </li>
       </ul>
 
       <div className="mx-5 mt-4 mb-1 flex-shrink-0 border-t border-[var(--border)]" />
@@ -156,6 +170,7 @@ export function AppNavRail({
           <AddSourcesButton onClick={onOpenCatalog} />
           <SourcesMenu
             canExport={feedCount > 0}
+            onOpenSourceHealth={onOpenSourceHealth}
             onAddFeedUrl={onAddFeedUrl}
             onImportOpml={onImportOpml}
             onExportOpml={onExportOpml}
@@ -223,11 +238,13 @@ function RailIconButton({
 /** Actions secondaires sur les sources, regroupées derrière un seul bouton. */
 function SourcesMenu({
   canExport,
+  onOpenSourceHealth,
   onAddFeedUrl,
   onImportOpml,
   onExportOpml,
 }: {
   canExport: boolean
+  onOpenSourceHealth: () => void
   onAddFeedUrl: () => void
   onImportOpml: () => void
   onExportOpml: () => void
@@ -238,6 +255,7 @@ function SourcesMenu({
       placement="top"
       className="flex h-12 w-11 items-center justify-center rounded-xl border border-[var(--border)] text-[var(--text-secondary)] transition-colors pointer-fine:hover:bg-[var(--hover)]"
       entries={[
+        { label: 'État des sources', icon: <Activity className="h-4 w-4" aria-hidden="true" />, onSelect: onOpenSourceHealth },
         { label: 'Coller l’adresse d’un flux', icon: <Link2 className="h-4 w-4" aria-hidden="true" />, onSelect: onAddFeedUrl },
         { label: 'Importer un fichier OPML', icon: <Upload className="h-4 w-4" aria-hidden="true" />, onSelect: onImportOpml },
         { label: 'Exporter en OPML', icon: <Download className="h-4 w-4" aria-hidden="true" />, onSelect: onExportOpml, disabled: !canExport },

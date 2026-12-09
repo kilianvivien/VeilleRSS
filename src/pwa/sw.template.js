@@ -209,14 +209,24 @@ self.addEventListener('fetch', (event) => {
   }
 })
 
-/**
- * Notifications locales de mots-clés suivis (cf. lib/pwa/keywordNotifications).
- * Aucun gestionnaire `push` / `periodicsync` : l'application ne dépend
- * volontairement d'aucun serveur de notification.
- */
+self.addEventListener('push', (event) => {
+  let data
+  try { data = event.data?.json() } catch { return }
+  if (data?.type !== 'keyword-alert' || !Number.isSafeInteger(data.count) || data.count < 1 ||
+      typeof data.title !== 'string') return
+  event.waitUntil(self.registration.showNotification('Alertes de veille', {
+    body: data.count === 1 ? data.title : `${data.count} nouveaux articles · ${data.title}`,
+    icon: '/pwa-192.png',
+    badge: '/favicon-64.png',
+    tag: 'veille-keyword-push',
+    data: { remote: true },
+  }))
+})
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
   const term = event.notification.data?.term
+  const remote = event.notification.data?.remote === true
 
   event.waitUntil(
     (async () => {
@@ -229,11 +239,11 @@ self.addEventListener('notificationclick', (event) => {
         if (new URL(client.url).origin !== self.location.origin) continue
         await client.focus()
         // La page se charge de filtrer la liste sur le terme cliqué.
-        client.postMessage({ type: 'NOTIFICATION_CLICK', term })
+        client.postMessage({ type: remote ? 'KEYWORD_PUSH_CLICK' : 'NOTIFICATION_CLICK', term })
         return
       }
 
-      await self.clients.openWindow('/')
+      await self.clients.openWindow(remote || term ? '/?view=alerts' : '/')
     })()
   )
 })

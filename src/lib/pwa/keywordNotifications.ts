@@ -1,7 +1,7 @@
 /**
  * Notifications locales sur les mots-clés suivis.
  *
- * Strictement local : aucun serveur de push, aucune clé VAPID. Les
+ * Les notifications locales restent indépendantes de Web Push. Les
  * notifications sont émises par le service worker à la demande de la page, ce
  * qui implique une limite à assumer — elles n'arrivent que tant que l'onglet
  * vit (onglet caché, ou PWA en arrière-plan sur Android). Sans Web Push ni
@@ -14,6 +14,7 @@
 import { foldForMatching } from '@/lib/rss/textAnalysis'
 import { useRssStore } from '@/stores/rssStore'
 import type { RssItem } from '@/types/rss'
+import { matchedKeywords } from '@/lib/rss/keywordAlerts'
 import { getServiceWorkerRegistration } from './pwaService'
 
 /**
@@ -43,10 +44,6 @@ function writeNotifiedIds(ids: string[]) {
   }
 }
 
-function searchableText(item: RssItem): string {
-  return foldForMatching(`${item.title} ${item.contentSnippet ?? ''} ${item.summary ?? ''}`)
-}
-
 export async function notifyWatchedKeywordMatches(freshItems: RssItem[]): Promise<void> {
   if (typeof window === 'undefined' || freshItems.length === 0) return
 
@@ -65,19 +62,12 @@ export async function notifyWatchedKeywordMatches(freshItems: RssItem[]): Promis
 
   for (const item of freshItems) {
     if (alreadyNotified.has(item.id)) continue
-    const haystack = searchableText(item)
-
-    for (const keyword of settings.watchedKeywords) {
-      // Un mot-clé ajouté après coup ne doit pas notifier rétroactivement.
-      if (item.fetchedAt < keyword.createdAt) continue
-      const folded = foldForMatching(keyword.term)
-      if (!folded || !haystack.includes(folded)) continue
-
-      const bucket = buckets.get(folded) ?? { term: keyword.term, items: [] }
-      bucket.items.push(item)
-      buckets.set(folded, bucket)
-      break // un article ne notifie qu'une fois, sur son premier mot-clé
-    }
+    const [term] = matchedKeywords(item, settings.watchedKeywords)
+    if (!term) continue
+    const folded = foldForMatching(term)
+    const bucket = buckets.get(folded) ?? { term, items: [] }
+    bucket.items.push(item)
+    buckets.set(folded, bucket)
   }
 
   if (buckets.size === 0) return

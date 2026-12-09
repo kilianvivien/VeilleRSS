@@ -18,7 +18,7 @@ const MAX_BYTES = 5 * 1024 * 1024
 const MAX_REDIRECTS = 5
 
 const FEED_ACCEPT =
-  'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8'
+  'application/rss+xml, application/atom+xml, application/feed+json, application/xml, text/xml;q=0.9, */*;q=0.8'
 
 // Meme agent que le proxy de dev : certains editeurs du catalogue
 // (Anadolu Ajansi) repondent 403 a un agent inconnu.
@@ -110,8 +110,11 @@ function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 class ProxyError extends Error {
-  constructor(readonly status: number, message: string) {
+  readonly status: number
+
+  constructor(status: number, message: string) {
     super(message)
+    this.status = status
   }
 }
 
@@ -196,7 +199,7 @@ export async function GET(request: Request): Promise<Response> {
     const response = await fetchFeed(feedUrl, controller.signal)
 
     if (!response.ok) {
-      return text(response.status === 404 ? 404 : 502, `Le flux a repondu avec le statut ${response.status}.`)
+      return text(response.status === 404 ? 404 : 502, `Le flux a repondu avec le statut ${response.status}.`, response.status)
     }
 
     const xml = await readCapped(response)
@@ -204,6 +207,7 @@ export async function GET(request: Request): Promise<Response> {
       status: 200,
       headers: {
         'Content-Type': response.headers.get('content-type') ?? 'application/xml; charset=utf-8',
+        'X-Veille-Feed-Url': response.url || feedUrl.href,
         // Mutualise les appels entre lecteurs sans figer un flux d'actualite.
         'Cache-Control': 'public, max-age=60, s-maxage=300, stale-while-revalidate=600',
       },
@@ -221,9 +225,12 @@ export async function GET(request: Request): Promise<Response> {
   }
 }
 
-function text(status: number, message: string): Response {
+function text(status: number, message: string, upstreamStatus?: number): Response {
   return new Response(message, {
     status,
-    headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
+    headers: {
+      'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store',
+      ...(upstreamStatus ? { 'X-Veille-Upstream-Status': String(upstreamStatus) } : {}),
+    },
   })
 }

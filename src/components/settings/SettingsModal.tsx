@@ -212,7 +212,7 @@ export function SettingsModal({
       )
       if (!confirmed) return
 
-      restoreBackup(backup)
+      await restoreBackup(backup)
       setBackupStatus({
         kind: 'ok',
         text: `Sauvegarde restaurée : ${plural(summary.feedCount, 'flux', 'flux')}, ${plural(summary.itemCount, 'article', 'articles')}.`,
@@ -602,7 +602,7 @@ export function SettingsModal({
                 label="Alerter sur les mots-clés suivis"
                 hint={
                   hasWatchedKeywords
-                    ? 'Uniquement quand l’application tourne en arrière-plan : sans serveur de notification, rien ne la réveille une fois fermée.'
+                    ? 'Notifications locales en arrière-plan. Pour les recevoir après fermeture, ouvrez Alertes de veille.'
                     : 'Ajoutez d’abord un mot-clé suivi depuis le panneau Tendances.'
                 }
               />

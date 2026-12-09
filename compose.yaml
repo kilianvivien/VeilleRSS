@@ -3,9 +3,16 @@ services:
     build:
       context: .
       target: runtime
-    image: veille-rss:1.0.0
+    image: veille-rss:1.5.0
     ports:
       - "8080:8080"
     environment:
       PORT: "8080"
+      VEILLE_PUSH_ORIGIN: "${VEILLE_PUSH_ORIGIN:-}"
+      VEILLE_PUSH_REDIS_URL: "${VEILLE_PUSH_REDIS_URL:-}"
+      VEILLE_PUSH_REDIS_TOKEN: "${VEILLE_PUSH_REDIS_TOKEN:-}"
+      VEILLE_PUSH_PUBLIC_KEY: "${VEILLE_PUSH_PUBLIC_KEY:-}"
+      VEILLE_PUSH_PRIVATE_KEY: "${VEILLE_PUSH_PRIVATE_KEY:-}"
+      VEILLE_PUSH_SUBJECT: "${VEILLE_PUSH_SUBJECT:-}"
+      CRON_SECRET: "${CRON_SECRET:-}"
     restart: unless-stopped

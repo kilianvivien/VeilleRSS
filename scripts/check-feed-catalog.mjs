@@ -49,7 +49,7 @@ try {
         result.httpStatus = response.status
         const xml = await response.text()
         if (!response.ok) throw new Error(xml)
-        const parsed = parseRssFeed(xml, feed.url)
+        const parsed = parseRssFeed(xml, response.headers.get('X-Veille-Feed-Url') || feed.url)
         const dated = parsed.items.filter(isDatedRssItem)
         result.title = parsed.title
         result.itemCount = dated.length

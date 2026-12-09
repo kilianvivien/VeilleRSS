@@ -1,3 +1,5 @@
+import type { FeedIssue } from '@/lib/rss/feedError'
+
 export interface RssFeed {
   id: string
   title: string
@@ -10,6 +12,7 @@ export interface RssFeed {
   lastFetchedAt: number | null
   lastSuccessAt: number | null
   lastError: string | null
+  issue?: FeedIssue | null
   /** Échecs consécutifs, remis à zéro au premier succès. Alimente l’état de santé du flux. */
   consecutiveFailures: number
   /** Identifiant du catalogue intégré quand la source en vient. */
@@ -101,6 +104,7 @@ export interface RssTrendAiSelection {
 export interface RssTrendBriefing {
   /** Lignes du briefing, environ dix, en français. */
   lines: string[]
+  citations?: RssBriefingCitations
   /** Fenêtre analysée, en heures. */
   windowHours: number
   /** Sujet demandé, vide pour un briefing de toute la période. */
@@ -109,6 +113,12 @@ export interface RssTrendBriefing {
   providerLabel: string
   /** Statistiques calculées localement, figées avec le texte qu’elles accompagnent. */
   stats: RssBriefingStats
+}
+
+export interface RssBriefingCitations {
+  /** Références des articles par ligne, dans l'ordre de la synthèse. */
+  byLine: string[][]
+  sources: Record<string, { title: string; source: string; url: string }>
 }
 
 /** Chiffres du briefing : tous mesurés localement, jamais produits par l’IA. */
@@ -132,6 +142,17 @@ export interface RssBriefingStats {
 export interface RssWatchedKeyword {
   term: string
   createdAt: number
+}
+
+export interface RssKeywordAlert {
+  id: string
+  itemId: string
+  title: string
+  source: string
+  url: string
+  terms: string[]
+  detectedAt: number
+  seenAt: number | null
 }
 
 export type RssDensity = 'compact' | 'comfortable'
