@@ -10,6 +10,7 @@ import {
 } from '@/types/settings'
 import { defaultRssSettings, useRssStore } from '@/stores/rssStore'
 import { useSettingsStore } from '@/stores/settingsStore'
+import { getNotificationPermission } from '@/lib/platform/notificationService'
 import { SECRET_SETTINGS_KEYS, SETTINGS_KEYS, defaultSettings } from '@/lib/constants/settingsDefaults'
 import { isKnownProvider } from '@/lib/ai/providerRegistry'
 import { validateRssFeedUrl } from '@/lib/rss/rssUrlValidation'
@@ -242,8 +243,7 @@ function parseRssSettings(value: unknown): RssSettings {
   // L'autorisation de notifier appartient au navigateur, pas à la sauvegarde.
   settings.keywordNotificationsEnabled =
     source.keywordNotificationsEnabled === true &&
-    typeof Notification !== 'undefined' &&
-    Notification.permission === 'granted'
+    getNotificationPermission() === 'granted'
 
   return settings as unknown as RssSettings
 }

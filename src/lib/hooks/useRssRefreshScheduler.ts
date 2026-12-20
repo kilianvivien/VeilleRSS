@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { useRssStore } from '@/stores/rssStore'
 import { isOnline } from './useOnlineStatus'
 import { scheduledRefreshDelay } from '@/lib/rss/refreshQueue'
+import { shouldThrottleWhenHidden } from '@/lib/platform/runtime'
 
 const SCHEDULER_TICK_MS = 60_000
 /**
@@ -28,7 +29,7 @@ export function useRssRefreshScheduler() {
 
   useEffect(() => {
     const tick = async (reason: TickReason) => {
-      if (reason === 'interval' && document.hidden) return
+      if (reason === 'interval' && document.hidden && shouldThrottleWhenHidden()) return
       if (!isOnline() || inFlightRef.current) return
 
       const state = useRssStore.getState()

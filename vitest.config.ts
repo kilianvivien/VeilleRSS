@@ -13,6 +13,8 @@ export default defineConfig({
   plugins: [react()],
   define: {
     __APP_VERSION__: JSON.stringify(APP_VERSION),
+    // Les tests exercent le build web ; les modules de bureau simulent l'IPC.
+    __DESKTOP__: JSON.stringify(false),
   },
   resolve: {
     alias: {

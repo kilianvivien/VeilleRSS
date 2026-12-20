@@ -3,6 +3,8 @@
 .DS_Store
 node_modules
 dist
+dist-desktop
+src-tauri
 coverage
 *.log
 .env

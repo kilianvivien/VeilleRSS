@@ -72,7 +72,8 @@ export default function App() {
           />
         </Suspense>
       )}
-      <Analytics />
+      {/* Mesure d'audience Vercel : propre au déploiement web. */}
+      {!__DESKTOP__ && <Analytics />}
     </div>
   )
 }

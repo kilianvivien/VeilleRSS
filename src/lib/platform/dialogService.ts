@@ -1,18 +1,6 @@
 /**
- * Service de dialogues — implémentation navigateur uniquement.
- * Les options natives (titre, libellés) ne sont pas restituables avec
- * window.confirm/alert : le message seul est affiché.
+ * Dialogues de confirmation. Point d'entrée stable : l'implémentation
+ * navigateur (`window.confirm`) vit dans `web/dialog.ts` ; la version de
+ * bureau pourra restituer titre et libellés des boutons.
  */
-
-export async function confirmDialog(
-  message: string,
-  _options?: {
-    title?: string
-    okLabel?: string
-    cancelLabel?: string
-    kind?: 'info' | 'warning' | 'error'
-  }
-): Promise<boolean> {
-  void _options
-  return window.confirm(message)
-}
+export { confirmDialog } from './web/dialog'

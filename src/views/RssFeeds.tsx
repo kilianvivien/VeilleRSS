@@ -76,6 +76,7 @@ import { searchableArticleText } from '@/lib/rss/articleSearch'
 import type { CatalogFeed } from '@/lib/rss/feedCatalog'
 import { openFileDialog, saveFile } from '@/lib/platform/fileService'
 import { confirmDialog } from '@/lib/platform/dialogService'
+import { openExternalUrl } from '@/lib/platform/linkService'
 import type { LanguageCode } from '@/lib/ai/languages'
 import { isAbortError } from '@/lib/ai/requestControl'
 import { useMediaQuery } from '@/lib/hooks/useMediaQuery'
@@ -149,11 +150,6 @@ const EMPTY_RSS_ITEMS: RssItem[] = []
 
 /** Vue principale : liste et lecture, tendances, ou briefing. */
 type RightPane = 'article' | 'trends' | 'briefing'
-
-async function openExternalUrl(url: string) {
-  if (!url) return
-  window.open(url, '_blank', 'noopener,noreferrer')
-}
 
 function itemTime(item: RssItem): number {
   return item.publishedAt ?? item.fetchedAt

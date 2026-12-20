@@ -136,9 +136,17 @@ origins already used by the web build (Gemini, Mistral, OpenRouter, Albert) plus
 
 ## 4. Phased roadmap
 
-### Phase 0: preparation (web-only, safe; ship as 1.6.0)
+### Phase 0: preparation (web-only, safe; ship as 1.6.0) ✅ done
 
 No visible change. The work makes the port mechanical.
+
+> **Done:** the facades live in `src/lib/platform/*Service.ts`, the browser implementations in
+> `web/`, and runtime detection in `runtime.ts`. There are also a `secretStore.ts` seam with
+> `attachSecretStore()` in `settingsStore.ts`, a `notificationService` and a `linkService`. The
+> `vite --mode desktop` build writes to `dist-desktop/` with no SW or analytics. Scripts:
+> `build:desktop` and `dev:desktop`. Remaining direct uses: `navigator.serviceWorker` in
+> `RssFeeds.tsx` (SW message listener, a no-op without a SW) and `KeywordPushControls.tsx` (Web
+> Push UI, hidden on desktop in Phase 1).
 
 1. Move the browser implementations into `src/lib/platform/web/` and add a `src/lib/platform/index.ts`
    facade. Update imports.

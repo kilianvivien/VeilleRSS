@@ -7,14 +7,22 @@ import './index.css'
 import App from './App'
 import { AppErrorBoundary } from './components/error/AppErrorBoundary'
 import { initInstallCapture, registerServiceWorker } from './lib/pwa/pwaService'
+import { attachSecretStore } from './stores/settingsStore'
 
-// PWA : enregistre le service worker (production uniquement) pour le mode
-// hors connexion, l'icône d'écran d'accueil et les mises à jour.
-registerServiceWorker()
+// Le build de bureau n'a ni service worker ni installation PWA : la webview
+// Tauri sert l'application depuis le paquet et se met à jour autrement.
+if (!__DESKTOP__) {
+  // PWA : enregistre le service worker (production uniquement) pour le mode
+  // hors connexion, l'icône d'écran d'accueil et les mises à jour.
+  registerServiceWorker()
 
-// Doit précéder le rendu React : Chrome émet `beforeinstallprompt` avant que
-// le premier `useEffect` n'ait pu s'abonner.
-initInstallCapture()
+  // Doit précéder le rendu React : Chrome émet `beforeinstallprompt` avant que
+  // le premier `useEffect` n'ait pu s'abonner.
+  initInstallCapture()
+}
+
+// Secrets : sans effet sur le web, trousseau macOS sur le bureau.
+void attachSecretStore()
 
 /**
  * Un déploiement pendant qu'un onglet est resté ouvert fait disparaître les

@@ -41,9 +41,9 @@ export const defaultSettings = {
 export const SETTINGS_KEYS = Object.keys(defaultSettings) as Array<keyof Settings>
 
 /** Réglages qui portent un secret : jamais écrits dans une sauvegarde. */
-export const SECRET_SETTINGS_KEYS: ReadonlyArray<keyof Settings> = [
+export const SECRET_SETTINGS_KEYS = [
   'geminiApiKey',
   'mistralApiKey',
   'openrouterApiKey',
   'albertApiKey',
-]
+] as const satisfies ReadonlyArray<keyof Settings>

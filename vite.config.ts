@@ -166,35 +166,55 @@ const APP_VERSION = JSON.parse(
   readFileSync(path.resolve(import.meta.dirname, 'package.json'), 'utf8')
 ).version as string
 
+/**
+ * Mode `desktop` (`vite --mode desktop`) : build destiné à la webview de
+ * l'application Mac (Tauri, voir docs/desktop-tauri-plan.md).
+ *
+ * - `__DESKTOP__` vaut `true` : le code propre au web (service worker,
+ *   analytics Vercel, installation PWA) est éliminé du bundle ;
+ * - pas de service worker : il ne fonctionne pas sur le protocole de Tauri ;
+ * - sortie dans `dist-desktop/`, pour ne jamais mélanger avec le `dist/`
+ *   servi par Vercel et Docker.
+ *
+ * Tous les autres modes produisent exactement le build web habituel.
+ */
+const DESKTOP_MODE = 'desktop'
+
 // https://vite.dev/config/
-export default defineConfig({
-  define: {
-    __APP_VERSION__: JSON.stringify(APP_VERSION),
-  },
-  plugins: [react(), rssDevProxyPlugin(), serviceWorkerPlugin()],
-  resolve: {
-    alias: {
-      '@': path.resolve(import.meta.dirname, './src'),
+export default defineConfig(({ mode }) => {
+  const desktop = mode === DESKTOP_MODE
+
+  return {
+    define: {
+      __APP_VERSION__: JSON.stringify(APP_VERSION),
+      __DESKTOP__: JSON.stringify(desktop),
     },
-  },
-  build: {
-    rollupOptions: {
-      output: {
-        /**
-         * React est isolé pour que le cache d'assets NON versionné du service
-         * worker le conserve d'un déploiement à l'autre : son nom haché ne
-         * change que si React change. Volontairement limité à React —
-         * `lucide-react` est déjà tree-shaké par icône, et `@google/genai` est
-         * séparé naturellement par les imports dynamiques de
-         * `translationService`, qu'un chunk manuel viendrait contrarier.
-         */
-        manualChunks: (id) =>
-          /node_modules\/(react|react-dom|scheduler)\//.test(id) ? 'vendor-react' : undefined,
+    plugins: [react(), rssDevProxyPlugin(), ...(desktop ? [] : [serviceWorkerPlugin()])],
+    resolve: {
+      alias: {
+        '@': path.resolve(import.meta.dirname, './src'),
       },
     },
-  },
-  server: {
-    port: 5174,
-    strictPort: true,
-  },
+    build: {
+      outDir: desktop ? 'dist-desktop' : 'dist',
+      rollupOptions: {
+        output: {
+          /**
+           * React est isolé pour que le cache d'assets NON versionné du service
+           * worker le conserve d'un déploiement à l'autre : son nom haché ne
+           * change que si React change. Volontairement limité à React —
+           * `lucide-react` est déjà tree-shaké par icône, et `@google/genai` est
+           * séparé naturellement par les imports dynamiques de
+           * `translationService`, qu'un chunk manuel viendrait contrarier.
+           */
+          manualChunks: (id) =>
+            /node_modules\/(react|react-dom|scheduler)\//.test(id) ? 'vendor-react' : undefined,
+        },
+      },
+    },
+    server: {
+      port: 5174,
+      strictPort: true,
+    },
+  }
 })

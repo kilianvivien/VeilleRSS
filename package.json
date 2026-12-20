@@ -9,6 +9,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:desktop": "tsc -b && vite build --mode desktop",
+    "dev:desktop": "vite --mode desktop",
     "preview": "vite preview",
     "apple:bridge": "node scripts/apple-fm-bridge.mjs",
     "test": "vitest run",

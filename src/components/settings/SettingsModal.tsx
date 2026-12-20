@@ -30,6 +30,7 @@ import {
 } from '@/lib/backup/backupService'
 import { openFileDialog, saveFile } from '@/lib/platform/fileService'
 import { confirmDialog } from '@/lib/platform/dialogService'
+import { requestNotificationPermission } from '@/lib/platform/notificationService'
 
 /**
  * Paramètres de l'outil de veille — un seul panneau pour les flux RSS et
@@ -266,7 +267,7 @@ export function SettingsModal({
   /**
    * Active les alertes de mots-clés.
    *
-   * `Notification.requestPermission()` doit être atteint depuis le geste
+   * La demande d'autorisation doit être atteinte depuis le geste
    * utilisateur : Safari rejette silencieusement tout appel différé. D'où
    * l'absence de tout `await` avant la demande.
    */
@@ -278,15 +279,14 @@ export function SettingsModal({
       return
     }
 
-    if (typeof Notification === 'undefined') {
+    const permission = await requestNotificationPermission()
+    if (permission === 'unsupported') {
       // Cas iPhone le plus courant : l'API n'existe qu'en PWA installée (16.4+).
       setNotificationNotice(
         'Ce navigateur ne gère pas les notifications. Sur iPhone, ajoutez d’abord l’application à votre écran d’accueil.'
       )
       return
     }
-
-    const permission = await Notification.requestPermission()
     if (permission !== 'granted') {
       setNotificationNotice(
         'Autorisation refusée. Réactivez les notifications pour ce site dans les réglages du navigateur.'
